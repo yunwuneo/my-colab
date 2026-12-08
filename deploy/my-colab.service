@@ -1,0 +1,34 @@
+# Run as root before installing this unit when using the default service account:
+# useradd --system --no-create-home --shell /usr/sbin/nologin my-colab && chown -R my-colab:my-colab /opt/my-colab
+
+[Unit]
+Description=my-colab scale-to-zero control plane
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+# Set User and Group to the local account that owns /opt/my-colab.
+User=my-colab
+Group=my-colab
+WorkingDirectory=/opt/my-colab
+UMask=0077
+Environment=PYTHONUNBUFFERED=1
+Environment=HOME=/opt/my-colab/state
+Environment=XDG_CONFIG_HOME=/opt/my-colab/state/.config
+Environment=HTTP_PROXY=http://127.0.0.1:7890
+Environment=HTTPS_PROXY=http://127.0.0.1:7890
+Environment=NO_PROXY=127.0.0.1,localhost,::1
+Environment=http_proxy=http://127.0.0.1:7890
+Environment=https_proxy=http://127.0.0.1:7890
+Environment=no_proxy=127.0.0.1,localhost,::1
+EnvironmentFile=-/opt/my-colab/.env
+# The app factory validates config and exits with status 2 on failure.
+ExecStart=/opt/my-colab/.venv/bin/uvicorn app.main:create_app --factory --workers 1 --host 127.0.0.1 --port 8088 --no-proxy-headers --no-access-log --ws-max-size 33554432 --timeout-graceful-shutdown 45
+TimeoutStopSec=180
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

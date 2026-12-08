@@ -1,0 +1,19 @@
+# Copy to frpc-my-colab.toml and insert your frps settings.
+serverAddr = "frps.example.net"
+serverPort = 7000
+auth.method = "token"
+auth.token = "replace-me"
+transport.tls.enable = true
+
+[[proxies]]
+name = "my-colab"
+type = "http"
+localIP = "127.0.0.1"
+localPort = 8088
+customDomains = ["colab.example.net"]
+
+# Terminate public HTTPS at the edge in front of the frps HTTP vhost.
+# Preserve Host and set PUBLIC_ORIGIN=https://colab.example.net in .env.
+# Pass WebSocket upgrade headers. Disable response buffering for SSE.
+# Set the edge upload cap to match PROXY_MAX_UPLOAD_MB and allow long requests.
+# Use a read timeout of at least 60 s for SSE and WebSocket connections.

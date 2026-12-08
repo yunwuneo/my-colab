@@ -1,0 +1,43 @@
+- id: pure-comfyui
+  name: ComfyUI
+  description: Clean ComfyUI installation for workflows with separately managed models.
+  gpu_candidates: [T4, L4, A100, G4, H100]
+
+- id: sdxl-base
+  name: SDXL Base 1.0
+  description: SDXL base checkpoint with its bundled text encoders and VAE.
+  gpu_candidates: [T4, L4, A100, G4, H100]
+  models:
+    - url: https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/main/sd_xl_base_1.0.safetensors
+      path: checkpoints/sd_xl_base_1.0.safetensors
+      size_bytes: 6938078334
+
+- id: flux1-schnell-fp8
+  name: FLUX.1 Schnell FP8
+  description: All-in-one FP8 checkpoint for the four-step Schnell workflow.
+  gpu_candidates: [L4, G4, A100, H100]
+  models:
+    - url: https://huggingface.co/Comfy-Org/Flux-1-Schnell/resolve/main/flux1-schnell-fp8.safetensors
+      path: checkpoints/flux1-schnell-fp8.safetensors
+      size_bytes: 17236328572
+
+- id: flux1-dev-gguf
+  name: FLUX.1 Dev GGUF
+  description: Q4_K_S diffusion model with GGUF loader, CLIP-L, T5 FP8 and the gated FLUX VAE.
+  gpu_candidates: [L4, T4, G4, A100, H100]
+  high_mem: true
+  requires_tokens: [HF_TOKEN]
+  custom_nodes:
+    - repo: https://github.com/city96/ComfyUI-GGUF
+  models:
+    - url: https://huggingface.co/city96/FLUX.1-dev-gguf/resolve/main/flux1-dev-Q4_K_S.gguf
+      path: unet/flux1-dev-Q4_K_S.gguf
+      size_bytes: 6805988640
+    - url: https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors
+      path: text_encoders/clip_l.safetensors
+      size_bytes: 246144152
+    - url: https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/t5xxl_fp8_e4m3fn.safetensors
+      path: text_encoders/t5xxl_fp8_e4m3fn.safetensors
+      size_bytes: 4893934904
+    - url: https://huggingface.co/black-forest-labs/FLUX.1-dev/resolve/main/ae.safetensors
+      path: vae/flux_ae.safetensors

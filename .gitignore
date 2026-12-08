@@ -1,0 +1,41 @@
+# Python / virtualenvs
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / frontend (future)
+node_modules/
+dist/
+.vite/
+
+# Local secrets & runtime state (NEVER commit!)
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite
+*.sqlite3
+secrets/
+credentials/
+state/
+logs/
+*.log
+*.pem
+*.key
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+
+# Phase 1 local output and deployment configuration
+outputs/
+*.db-wal
+*.db-shm
+deploy/*.toml
+!deploy/*.toml.example

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>登录 · my-colab</title>
+  <link rel="icon" href="/_colab/favicon.ico">
+  <link rel="stylesheet" href="/_colab/css/tokens.css">
+  <link rel="stylesheet" href="/_colab/css/base.css">
+  <link rel="stylesheet" href="/_colab/css/components.css">
+  <link rel="stylesheet" href="/_colab/css/views.css">
+  <script type="module" src="/_colab/js/login.js"></script>
+</head>
+<body class="entry-page">
+  <main class="entry-card card">
+    <div class="entry-mark"><svg aria-hidden="true"><use href="/_colab/assets/icons.svg#aperture"></use></svg></div>
+    <p class="entry-brand">my-colab</p>
+    <h1>登录暗房</h1>
+    <p class="muted">输入控制台密码，管理 Colab GPU 与 ComfyUI 出图。</p>
+    <form id="login-form" class="entry-form" method="post" action="/_colab/api/auth/login">
+      <label class="field">密码<input id="password" name="password" type="password" required maxlength="1024" autocomplete="current-password" aria-describedby="login-message" autofocus></label>
+      <p id="login-message" class="form-message" role="status"></p>
+      <button class="btn btn-primary" type="submit" disabled>登录 <svg aria-hidden="true"><use href="/_colab/assets/icons.svg#arrow-right"></use></svg></button>
+    </form>
+    <noscript>请启用 JavaScript 以登录控制台。</noscript>
+  </main>
+</body>
+</html>

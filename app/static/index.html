@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>my-colab · 暗房控制台</title>
+  <link rel="icon" href="/_colab/favicon.ico">
+  <link rel="stylesheet" href="/_colab/css/tokens.css">
+  <link rel="stylesheet" href="/_colab/css/base.css">
+  <link rel="stylesheet" href="/_colab/css/layout.css">
+  <link rel="stylesheet" href="/_colab/css/components.css">
+  <link rel="stylesheet" href="/_colab/css/views.css">
+  <script type="module" src="/_colab/js/main.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳到主内容</a>
+  <div class="sticky-shell">
+    <div id="power-rail" class="power-rail" aria-hidden="true"></div>
+    <div id="orphans" hidden></div>
+    <header class="topbar">
+      <div class="shell topbar-inner">
+        <a class="brand" href="#dashboard">
+          <svg aria-hidden="true"><use href="/_colab/assets/icons.svg#aperture"></use></svg>
+          <span>my-colab</span>
+        </a>
+        <div id="telemetry" class="telemetry"></div>
+      </div>
+    </header>
+    <nav class="subnav" aria-label="主导航">
+      <div class="shell subnav-inner">
+        <a href="#dashboard"><svg aria-hidden="true"><use href="/_colab/assets/icons.svg#dashboard"></use></svg> 控制台</a>
+        <a href="#gallery"><svg aria-hidden="true"><use href="/_colab/assets/icons.svg#image"></use></svg> 画廊</a>
+        <a href="#presets"><svg aria-hidden="true"><use href="/_colab/assets/icons.svg#layers"></use></svg> 预设</a>
+        <a href="#system"><svg aria-hidden="true"><use href="/_colab/assets/icons.svg#settings"></use></svg> 系统</a>
+      </div>
+    </nav>
+  </div>
+  <main id="main-content" class="shell view-shell" tabindex="-1">
+    <div class="skeleton loading-panel" role="status"><span class="sr-only">正在连接控制面</span></div>
+    <noscript>请启用 JavaScript 以使用暗房遥测控制台。</noscript>
+  </main>
+</body>
+</html>
