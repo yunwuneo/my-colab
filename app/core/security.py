@@ -62,24 +62,114 @@ def sid_hash(sid: str) -> str:
 
 
 def sign_cookie(secret: bytes, sid: str, expires: int) -> str:
-    data = f"v1.{sid}.{expires}"
+    return _sign_cookie("v1", sid, expires, secret)
+
+
+def sign_oidc_cookie(bind_token: str, expires: int, key: bytes) -> str:
+    return _sign_cookie("oidc1", bind_token, expires, key)
+
+
+def _sign_cookie(version: str, token: str, expires: int, secret: bytes) -> str:
+    data = f"{version}.{token}.{expires}"
     signature = encode(hmac.digest(secret, data.encode(), "sha256"))
     return f"{data}.{signature}"
 
 
 def verify_cookie(secret: bytes, value: str) -> tuple[str, int] | None:
+    return _verify_cookie("v1", value, secret, time.time())
+
+
+def verify_oidc_cookie(value: str, key: bytes, now: float | None = None) -> tuple[str, int] | None:
+    return _verify_cookie("oidc1", value, key, time.time() if now is None else now)
+
+
+def _verify_cookie(version: str, value: str, secret: bytes, now: float) -> tuple[str, int] | None:
     if len(value) > 200:
         return None
     try:
-        version, sid, expires, _signature = value.split(".")
+        prefix, token, expires, _signature = value.split(".")
         exp = int(expires)
-        if version != "v1" or exp <= time.time() or not re.fullmatch(r"[A-Za-z0-9_-]{43}", sid):
+        if prefix != version or exp <= now or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
             return None
-        if hmac.compare_digest(sign_cookie(secret, sid, exp).encode(), value.encode()):
-            return sid_hash(sid), exp
+        if hmac.compare_digest(_sign_cookie(version, token, exp, secret).encode(), value.encode()):
+            return sid_hash(token), exp
     except ValueError:
         pass
     return None
+
+
+def cookie_candidates(headers, name: str):
+    checked = 0
+    for header in headers.getlist("cookie"):
+        for part in header.split(";"):
+            candidate, separator, value = part.strip().partition("=")
+            if not separator or candidate != name:
+                continue
+            if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+                value = value[1:-1]
+            yield value
+            checked += 1
+            if checked == 8:
+                return
+
+
+def format_origin(scheme: str, host: str, port: int) -> str:
+    authority = f"[{host}]" if ":" in host else host
+    if port != (443 if scheme == "https" else 80):
+        authority = f"{authority}:{port}"
+    return f"{scheme}://{authority}"
+
+
+def is_loopback_host(host: str) -> bool:
+    if host.lower().rstrip(".") == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+        return address.is_loopback or bool(getattr(address, "ipv4_mapped", None) and address.ipv4_mapped.is_loopback)
+    except ValueError:
+        return False
+
+
+def split_oidc_url(value: str, *, allow_query: bool = False, require_https: bool = True):
+    if (not re.fullmatch(r"[!-~]+", value) or "\\" in value or "#" in value
+            or re.search(r"%(?![0-9a-fA-F]{2})|%(?:0[0-9a-f]|1[0-9a-f]|7f)", value, re.IGNORECASE)):
+        raise ValueError("invalid URL characters")
+    if not allow_query and "?" in value:
+        raise ValueError("unexpected URL query")
+    parsed = urlsplit(value)
+    host = parsed.hostname
+    if (parsed.scheme not in {"http", "https"} or not host or parsed.username is not None
+            or parsed.port == 0 or parsed.netloc.endswith(":") or not re.fullmatch(
+                r"(?:\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::[0-9]+)?", parsed.netloc
+            )):
+        raise ValueError("invalid URL authority")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        labels = host.removesuffix(".").split(".")
+        if (len(host) > 253 or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                                    for label in labels)
+                or re.fullmatch(r"(?:\d+|0x[0-9a-f]+)", labels[-1])):
+            raise ValueError("invalid URL hostname") from None
+        address = None
+    if address and getattr(address, "ipv4_mapped", None):
+        address = address.ipv4_mapped
+    host = host.removesuffix(".")
+    if (host.split(".", 1)[0] in {"metadata", "instance-data"}
+            or address and (address.is_link_local or address in {
+                ipaddress.ip_address("100.100.100.200"), ipaddress.ip_address("fd00:ec2::254"),
+            })):
+        raise ValueError("metadata URL is forbidden")
+    if require_https and parsed.scheme != "https" and not is_loopback_host(host):
+        raise ValueError("HTTPS is required outside loopback")
+    return parsed
+
+
+def oidc_origin(parsed) -> tuple[str, str, int]:
+    host = parsed.hostname
+    if ":" in host:
+        host = ipaddress.ip_address(host).compressed
+    return parsed.scheme, host, parsed.port or (443 if parsed.scheme == "https" else 80)
 
 
 def validate_next_url(value: str | None, default="/_colab/") -> str:

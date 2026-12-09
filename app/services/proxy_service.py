@@ -25,7 +25,7 @@ from starlette.websockets import WebSocketDisconnect
 from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
 
-from app.core.config import SESSION_COOKIE, private_dir
+from app.core.config import PROTECTED_COOKIES, private_dir
 from app.drivers.registry import DRIVERS
 from app.middleware.auth_asgi import CSP
 from app.models.schemas import TunnelState
@@ -61,10 +61,10 @@ def strip_hop(raw):
     return [(key.lower(), value) for key, value in raw if key.lower() not in HOP | extra]
 
 
-def strip_session_cookie(value):
+def strip_protected_cookies(value):
     return b"; ".join(
         part.strip() for part in value.split(b";")
-        if part.strip() and part.partition(b"=")[0].strip().lower() != SESSION_COOKIE.encode()
+        if part.strip() and part.partition(b"=")[0].strip().lower() not in PROTECTED_COOKIES
     )
 
 
@@ -76,7 +76,7 @@ def upstream_headers(raw, local, *, websocket=False):
         if websocket and (key.startswith(b"sec-websocket-") or key == b"origin"):
             continue
         if key == b"cookie":
-            value = strip_session_cookie(value)
+            value = strip_protected_cookies(value)
             if not value:
                 continue
         if key == b"origin":
@@ -111,7 +111,7 @@ def safe_location(value, port):
 def output_headers(raw, port):
     outgoing = []
     for key, value in strip_hop(raw):
-        if key == b"set-cookie" and value.partition(b"=")[0].strip().lower() == SESSION_COOKIE.encode():
+        if key == b"set-cookie" and value.partition(b"=")[0].strip().lower() in PROTECTED_COOKIES:
             continue
         if key == b"location":
             value = safe_location(value, port)

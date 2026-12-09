@@ -1,16 +1,22 @@
 """Authentication, request isolation, and input validation through public entry points."""
 
+import base64
+import hashlib
+import json
 import logging
 import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
@@ -18,16 +24,16 @@ from starlette.datastructures import Headers
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
 
-from app.core.config import ConfigError, SESSION_COOKIE, Settings
+from app.core.config import ConfigError, OIDC_TX_COOKIE, SESSION_COOKIE, Settings
 from app.core.logging import ControlLogs, DYNAMIC_SECRET_LIMIT, Redactor, redact
-from app.core.security import hash_password, request_origin, validate_next_url, validate_download_url, verify_password
+from app.core.security import encode, hash_password, request_origin, validate_next_url, validate_download_url, verify_password
 from app.main import create_app
 from app.models.presets import Preset
 from app.services.colab_adapter import ColabAdapter
 from app.services.preset_service import PresetService
 from worker import bootstrap_comfyui
 
-from conftest import API, ORIGIN, PASSWORD, ROOT, install_session
+from conftest import API, CSRF, ORIGIN, PASSWORD, ROOT, install_session
 
 pytestmark = pytest.mark.anyio
 LOGIN = f"{API}/auth/login"
@@ -119,16 +125,25 @@ def test_login_submit_redirects_to_safe_local_path(target, expected, tmp_path):
     script = """
 const fs = require('node:fs');
 const vm = require('node:vm');
-let submit;
 const button = {};
-const element = {querySelector: () => button, removeAttribute() {},
-                 addEventListener: (_, handler) => { submit = handler; }};
-const context = {document: {getElementById: () => element}, URLSearchParams,
-                 location: {search: '?' + new URLSearchParams({next: process.argv[1]}),
+const elements = new Map();
+function getElementById(id) {
+  if (!elements.has(id)) elements.set(id, {
+    dataset: {}, querySelector: () => button, removeAttribute() {}, setAttribute() {}, focus() {},
+    addEventListener(type, handler) { this[type] = handler; },
+  });
+  return elements.get(id);
+}
+const context = {document: {getElementById}, window: {addEventListener() {}}, URL, URLSearchParams,
+                 AbortController, setTimeout, clearTimeout,
+                 location: {origin: 'https://colab.example', search: '?' + new URLSearchParams({next: process.argv[1]}),
                             replace: path => console.log(path)},
-                 fetch: async () => ({ok: true})};
+                 fetch: async path => ({ok: true, json: async () => {
+                   if (!path.endsWith('/providers')) return {};
+                   return {local: {enabled: true}, oidc: {enabled: false}};
+                 }})};
 vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), context);
-submit({preventDefault() {}});
+getElementById('login-form').submit({preventDefault() {}});
 """
     result = subprocess.run([node, "-e", script, target, str(ROOT / "app/static/js/login.js")],
                             cwd=tmp_path, env={}, capture_output=True, text=True, timeout=5, check=True)
@@ -142,6 +157,117 @@ async def test_logout_revokes_replayed_cookie(logged_in):
     assert SESSION_COOKIE not in logged_in.cookies
     logged_in.cookies.set(SESSION_COOKIE, cookie)
     assert (await logged_in.get(f"{API}/auth/me")).status_code == 401
+
+
+@pytest.mark.parametrize(("auth_method", "local_enabled"), [("client_secret_basic", True), ("client_secret_post", False)])
+async def test_oidc_login_binds_callback_and_rotates_session(settings, password_hash, auth_method, local_enabled):
+    issuer = "https://sso.example:444/casdoor"
+    oidc_path = f"{API}/auth/oidc"
+    origin = "https://console.example"
+    redirect = origin + oidc_path + "/callback"
+    configured = Settings.load(settings.root, env={
+        "WEB_AUTH_LOCAL_ENABLED": str(local_enabled), "WEB_AUTH_PASSWORD_HASH": password_hash if local_enabled else "",
+        "PUBLIC_ORIGIN": origin, "OIDC_ENABLED": "true", "OIDC_ISSUER": issuer,
+        "OIDC_CLIENT_ID": "console:app", "OIDC_CLIENT_SECRET": "offline client+secret",
+        "OIDC_INTERNAL_BASE_URL": "http://127.0.0.1:8000", "OIDC_ALLOWED_EMAILS": "admin@example.test",
+    })
+    application = create_app(configured)
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_key = private_key.public_key().public_numbers()
+    jwk = {"kty": "RSA", "kid": "offline-key", "alg": "RS256", "use": "sig",
+           "n": encode(public_key.n.to_bytes(256, "big")), "e": "AQAB"}
+    requests = []
+    authorization = {}
+
+    def provider(request):
+        assert request.url.scheme == "http" and request.url.host == "127.0.0.1" and request.url.port == 8000
+        assert request.headers["Host"] == "sso.example:444"
+        path = request.url.path.removeprefix("/casdoor/")
+        requests.append(path)
+        if path == ".well-known/openid-configuration":
+            return httpx.Response(200, json={
+                "issuer": issuer, "authorization_endpoint": issuer + "/authorize?tenant=local",
+                "token_endpoint": issuer + "/token", "userinfo_endpoint": issuer + "/userinfo",
+                "jwks_uri": issuer + "/jwks", "code_challenge_methods_supported": ["S256"],
+                "token_endpoint_auth_methods_supported": [auth_method],
+            })
+        if path == "jwks":
+            return httpx.Response(200, json={"keys": [jwk]}, headers={"Content-Type": "application/jwk-set+json"})
+        access_token = "offline-access-token"
+        if path == "userinfo":
+            assert request.headers["Authorization"] == "Bearer " + access_token
+            return httpx.Response(200, json={"sub": "offline-user", "email_verified": True})
+        assert path == "token" and request.method == "POST"
+        fields = {key: values[0] for key, values in parse_qs(request.content.decode()).items()}
+        if auth_method.endswith("basic"):
+            assert base64.b64decode(request.headers["Authorization"].removeprefix("Basic ")) == b"console%3Aapp:offline+client%2Bsecret"
+        else:
+            assert "Authorization" not in request.headers
+            assert fields.pop("client_id") == configured.oidc_client_id
+            assert fields.pop("client_secret") == configured.oidc_client_secret
+        verifier = fields.pop("code_verifier")
+        assert encode(hashlib.sha256(verifier.encode()).digest()) == authorization["code_challenge"][0]
+        assert fields == {"code": "offline-code", "redirect_uri": redirect, "grant_type": "authorization_code"}
+        now = int(time.time())
+        claims = {
+            "iss": issuer, "aud": configured.oidc_client_id, "sub": "offline-user", "iat": now, "exp": now + 60,
+            "nonce": authorization["nonce"][0], "at_hash": encode(hashlib.sha256(access_token.encode()).digest()[:16]),
+            "email": " Admin@Example.Test ", "email_verified": True,
+        }
+        segments = [encode(json.dumps(item).encode()) for item in ({"alg": "RS256", "kid": "offline-key"}, claims)]
+        signing_input = ".".join(segments)
+        signature = private_key.sign(signing_input.encode(), padding.PKCS1v15(), hashes.SHA256())
+        return httpx.Response(200, json={"access_token": access_token, "token_type": "Bearer",
+                                        "id_token": signing_input + "." + encode(signature)})
+
+    transport = httpx.ASGITransport(app=application)
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(provider)) as upstream,
+        httpx.AsyncClient(transport=transport, base_url=origin, headers={"Origin": origin, **CSRF}) as client,
+        httpx.AsyncClient(transport=transport, base_url=origin, headers={"Origin": origin, **CSRF}) as other,
+    ):
+        application.state.oidc._client = upstream
+        methods = await client.get(f"{API}/auth/providers")
+        assert methods.json() == {
+            "local": {"enabled": local_enabled},
+            "oidc": {"enabled": True, "display_name": "SSO", "login_url": oidc_path + "/login"}, "primary": "oidc",
+        }
+        local = await client.post(LOGIN, json={"password": PASSWORD})
+        if local_enabled:
+            assert local.json()["auth_method"] == "local"
+            old_cookie = client.cookies[SESSION_COOKIE]
+            assert (await other.post(LOGIN, json={"password": PASSWORD})).status_code == 200
+        else:
+            assert local.status_code == 403 and local.json() == {"error": "local_auth_disabled"}
+
+        start = await client.get(oidc_path + "/login", params={"next": "/?tab=gallery"})
+        assert start.status_code == 302 and start.headers["Referrer-Policy"] == "no-referrer"
+        assert start.headers["Location"].startswith(issuer + "/authorize?tenant=local&")
+        assert all(flag in start.headers["Set-Cookie"] for flag in ("HttpOnly", "Secure", "SameSite=lax", f"Path={oidc_path}"))
+        authorization.update(parse_qs(urlsplit(start.headers["Location"]).query))
+        assert authorization["code_challenge_method"] == ["S256"]
+        assert (await other.get(oidc_path + "/login")).status_code == 302
+        other_binding = other.cookies[OIDC_TX_COOKIE]
+        callback = {"state": authorization["state"][0], "code": "offline-code"}
+        rejected = await other.get(redirect, params=callback)
+        assert rejected.status_code == 302 and "error=oidc_state_invalid" in rejected.headers["Location"]
+        assert "Set-Cookie" not in rejected.headers and other.cookies[OIDC_TX_COOKIE] == other_binding
+        assert requests == [".well-known/openid-configuration"]
+
+        completed = await client.get(redirect, params=callback)
+        assert completed.status_code == 302 and completed.headers["Location"] == "/?tab=gallery"
+        assert OIDC_TX_COOKIE not in client.cookies
+        assert requests == [".well-known/openid-configuration", "token", "jwks", "userinfo"]
+        account = (await client.get(f"{API}/auth/me")).json()
+        assert account["auth_method"] == "oidc" and account["username"] == "admin@example.test"
+        replay = await client.get(redirect, params=callback)
+        assert "error=oidc_state_invalid" in replay.headers["Location"] and requests.count("token") == 1
+        if local_enabled:
+            assert (await other.get(f"{API}/auth/me")).json()["auth_method"] == "local"
+            assert (await other.get(f"{API}/auth/me", headers={"Cookie": f"{SESSION_COOKIE}={old_cookie}"})).status_code == 401
+            assert (await other.post(LOGIN, json={"password": PASSWORD})).status_code == 200
+            assert (await client.get(f"{API}/auth/me")).json()["auth_method"] == "oidc"
+        assert (await client.post(f"{API}/auth/logout")).status_code == 200
 
 
 async def test_cookie_candidates_survive_malformed_siblings_and_duplicate_names(logged_in):
@@ -350,17 +476,23 @@ async def test_proxy_isolates_auth_cookie_from_loopback_upstream(logged_in, mana
 
     @upstream.get("/")
     async def echo_cookies(request: Request):
-        return JSONResponse({"cookies": request.cookies}, headers={"Set-Cookie": f"{SESSION_COOKIE}=upstream-value"})
+        response = JSONResponse({"cookies": request.cookies})
+        for name in (SESSION_COOKIE, OIDC_TX_COOKIE):
+            response.set_cookie(name, "upstream-value")
+        response.set_cookie("upstream_pref", "light")
+        return response
 
     async with app_server(upstream) as port:
         install_session(manager, port=port)
         original = logged_in.cookies[SESSION_COOKIE]
         logged_in.cookies.set("upstream_pref", "dark")
+        logged_in.cookies.set(OIDC_TX_COOKIE, "offline-binding")
         response = await logged_in.get("/")
         assert response.status_code == 200
         assert response.json() == {"cookies": {"upstream_pref": "dark"}}
-        assert "Set-Cookie" not in response.headers
+        assert response.headers.get_list("set-cookie") == ["upstream_pref=light; Path=/; SameSite=lax"]
         assert logged_in.cookies[SESSION_COOKIE] == original
+        assert logged_in.cookies[OIDC_TX_COOKIE] == "offline-binding"
 
 
 def test_static_frontend_assets_avoid_inline_styles_html_and_event_handlers():

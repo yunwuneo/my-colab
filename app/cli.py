@@ -5,7 +5,7 @@ import sys
 
 import yaml
 
-from app.core.config import ConfigError, Settings
+from app.core.config import ROOT, ConfigError, Settings, config_values
 from app.core.security import hash_password
 
 
@@ -27,12 +27,17 @@ def main():
 
     from app.services.preset_service import PresetService
     try:
-        settings = Settings.load()
+        values = config_values(ROOT)
+        settings = Settings.from_values(ROOT, values)
         presets = PresetService(settings)
     except (ConfigError, OSError, ValueError, yaml.YAMLError) as exc:
         print(f"Configuration invalid ({type(exc).__name__})", file=sys.stderr)
         return 2
-    print(f"Configuration OK ({len(presets.builtins)} built-in presets, {len(presets.custom)} custom presets)")
+    if not settings.oidc_enabled and any(key.startswith("OIDC_") and key != "OIDC_ENABLED" for key in values):
+        print("Warning: OIDC_ENABLED=false with additional OIDC_* settings present", file=sys.stderr)
+    methods = ", ".join(name for name, enabled in (("local", settings.local_auth_enabled), ("OIDC", settings.oidc_enabled))
+                        if enabled)
+    print(f"Configuration OK ({len(presets.builtins)} built-in presets, {len(presets.custom)} custom presets; auth={methods})")
     return 0
 
 

@@ -216,7 +216,7 @@ class ColabAdapter:
     def environment(self):
         env = {key: value for key, value in os.environ.items()
                if key not in {"HF_TOKEN", "CIVITAI_TOKEN", "WEB_AUTH_PASSWORD_HASH", "SESSION_SECRET",
-                              "LMS_PRIVATE_KEY", "LMS_KEY_ID", "LMS_PUBLIC_KEY"}}
+                              "LMS_PRIVATE_KEY", "LMS_KEY_ID", "LMS_PUBLIC_KEY", "OIDC_CLIENT_SECRET"}}
         return env | {
             "HOME": str(self.settings.state_dir),
             "XDG_CONFIG_HOME": str(self.settings.state_dir / ".config"),

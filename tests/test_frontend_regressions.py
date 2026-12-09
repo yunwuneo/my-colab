@@ -678,3 +678,233 @@ msg.update({ id: 'm1', role: 'assistant', status: 'completed', content: 'answer'
 flushAll();
 assert.equal(findCarets(msg.root).filter(c => !c.hidden).length, 0);
 """)
+
+
+def test_login_provider_modes_and_fallback_interactions():
+    run_node("""
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+
+const source = readFileSync('./app/static/js/login.js', 'utf8');
+const statuses = (local, oidc) => ({
+  local: { enabled: local }, oidc: { enabled: oidc, display_name: 'Offline SSO' },
+});
+const cases = [
+  ['dual', statuses(true, true), { oidc: true, local: true, form: false, toggle: true }],
+  ['oidc-only', statuses(false, true), { oidc: true, local: false, form: false, toggle: false }],
+  ['local-only', statuses(true, false), { oidc: false, local: true, form: true, toggle: false }],
+  ['degraded-local', null, { oidc: false, local: true, form: true, toggle: false }],
+  ['unavailable', statuses(false, false), { oidc: false, local: false, form: false, toggle: false }],
+];
+const errorCases = [
+  ['oidc_access_denied', 'info', '已取消登录授权', false],
+  ['oidc_forbidden', 'error', '没有此控制台的访问权限', false],
+  ['oidc_state_invalid', 'error', '登录状态无效', false],
+  ['oidc_state_expired', 'error', '登录授权已超时', false],
+  ['oidc_callback_invalid', 'error', '认证回调参数无效', false],
+  ['oidc_invalid_token', 'error', '身份校验未通过', false],
+  ['oidc_token_exchange_failed', 'error', '向 Offline SSO 验证登录凭据失败', true],
+  ['oidc_userinfo_failed', 'error', '获取 Offline SSO 账号信息失败', true],
+  ['oidc_discovery_failed', 'error', 'Offline SSO 服务暂不可用', true],
+  ['oidc_jwks_failed', 'error', 'Offline SSO 密钥校验服务暂不可用', true],
+  ['oidc_provider_error', 'error', 'Offline SSO 返回认证错误', true],
+  ['oidc_disabled', 'info', '当前未启用 Offline SSO 登录', true],
+  ['oidc_rate_limited', 'error', '登录请求过于频繁', false],
+  ['toString', 'error', '统一登录未能完成', false],
+];
+
+async function mount(data, query = {}) {
+  const nodes = new Map();
+  const providersCalls = [];
+  const historyCalls = [];
+  const loadingBannerHidden = [];
+  const timers = new Map();
+  let timerId = 0;
+  const body = {};
+  const windowEvents = new Map();
+  const document = {
+    body, activeElement: body,
+    getElementById(id) {
+      if (!nodes.has(id)) nodes.set(id, {
+        dataset: {}, attributes: new Map(), listeners: new Map(), hidden: true,
+        querySelector: () => document.getElementById('submit-button'),
+        setAttribute(key, value) { this.attributes.set(key, value); },
+        removeAttribute(key) { this.attributes.delete(key); },
+        addEventListener(type, listener) { this.listeners.set(type, listener); },
+        focus() { document.activeElement = this; },
+      });
+      return nodes.get(id);
+    },
+  };
+  const { getElementById: get } = document;
+  const location = {
+    origin: 'https://console.example.test', pathname: '/_colab/login', hash: '#keep',
+    search: '?' + new URLSearchParams(query),
+  };
+  const history = { state: { marker: true }, replaceState(...args) { historyCalls.push(args); } };
+  let response = data;
+  runInNewContext(source, {
+    document, location, history, URL, URLSearchParams, AbortController,
+    setTimeout(callback, delay) { timers.set(++timerId, { callback, delay }); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
+    window: { addEventListener(type, listener) { windowEvents.set(type, listener); } },
+    fetch: async (url, options) => {
+      providersCalls.push(url);
+      loadingBannerHidden.push(get('auth-banner').hidden);
+      assert.equal(options.credentials, 'same-origin');
+      assert.equal(options.cache, 'no-store');
+      return { ok: response !== null, json: async () => response };
+    },
+  });
+  await new Promise(setImmediate);
+  return { get, document, providersCalls, historyCalls, history, windowEvents, timers, loadingBannerHidden,
+           setResponse(value) { response = value; } };
+}
+
+for (const [mode, data, visibility] of cases) {
+  const view = await mount(data);
+  const { get, document } = view;
+  assert.deepEqual(view.providersCalls, ['/_colab/api/auth/providers']);
+  assert.equal(get('login-card').dataset.mode, mode);
+  assert.equal(get('providers-skeleton').hidden, true);
+  assert.equal(get('oidc-section').hidden, !visibility.oidc);
+  assert.equal(get('local-section').hidden, !visibility.local);
+  assert.equal(get('login-form').hidden, !visibility.form);
+  assert.equal(get('local-toggle').hidden, !visibility.toggle);
+  assert.equal(get('providers-fallback').hidden, mode !== 'degraded-local');
+  assert.equal(get('entry-unavailable').hidden, mode !== 'unavailable');
+  if (mode === 'local-only') assert.equal(document.activeElement, get('password'));
+  if (mode === 'dual') {
+    get('local-toggle').listeners.get('click')();
+    assert.equal(get('local-toggle').attributes.get('aria-expanded'), 'true');
+    assert.equal(get('login-form').hidden, false);
+    assert.equal(document.activeElement, get('password'));
+    const oidc = get('oidc-login');
+    let prevented = false;
+    const click = { button: 0, preventDefault() { prevented = true; } };
+    oidc.listeners.get('click')(click);
+    assert.equal(oidc.attributes.get('aria-busy'), 'true');
+    assert.equal(get('oidc-label').textContent, '正在跳转至 Offline SSO…');
+    oidc.listeners.get('click')(click);
+    assert.equal(prevented, true);
+    view.windowEvents.get('pageshow')();
+    assert.equal(oidc.attributes.has('aria-busy'), false);
+    assert.equal(get('oidc-label').textContent, '使用 Offline SSO 登录');
+    assert.equal(view.timers.size, 0);
+
+    oidc.listeners.get('click')(click);
+    assert.equal(view.timers.size, 1);
+    const [{ callback, delay }] = view.timers.values();
+    assert.equal(delay, 15000);
+    callback();
+    assert.equal(oidc.attributes.has('aria-disabled'), false);
+    assert.equal(oidc.attributes.has('aria-busy'), false);
+    assert.equal(get('oidc-spinner').hidden, true);
+    assert.equal(get('oidc-label').textContent, '使用 Offline SSO 登录');
+  }
+  if (mode === 'degraded-local' || mode === 'unavailable') {
+    view.setResponse(statuses(true, true));
+    const retry = mode === 'degraded-local' ? 'providers-retry' : 'unavailable-retry';
+    await get(retry).listeners.get('click')();
+    assert.equal(get('login-card').dataset.mode, 'dual');
+    assert.equal(document.activeElement, get('oidc-login'));
+    assert.equal(view.providersCalls.length, 2);
+  }
+}
+
+for (const [data, control] of [
+  [statuses(false, true), 'oidc-login'], [statuses(true, false), 'password'],
+  [null, 'providers-retry'], [statuses(false, false), 'unavailable-retry'],
+]) {
+  const view = await mount(null, { error: 'oidc_discovery_failed' });
+  const { get, document } = view;
+  assert.equal(get('auth-banner').hidden, false);
+  view.setResponse(data);
+  get('providers-retry').focus();
+  const pending = get('providers-retry').listeners.get('click')();
+  assert.equal(get('providers-skeleton').hidden, false);
+  assert.equal(get('auth-banner').hidden, true);
+  await pending;
+  assert.equal(get('auth-banner').hidden, false);
+  assert.equal(document.activeElement, get(control));
+}
+
+for (const [error, kind, message, suggestLocal] of errorCases) {
+  const next = '/?tab=gallery';
+  const { get, history, historyCalls, loadingBannerHidden } = await mount(statuses(true, true), {
+    error, next, error_description: '<script>offline-secret</script>', code: 'offline-secret',
+  });
+  assert.deepEqual(loadingBannerHidden, [true]);
+  assert.equal(get('auth-banner').hidden, false);
+  assert.equal(get('auth-banner').dataset.kind, kind);
+  assert.equal(get('auth-banner-message').attributes.get('role'), kind === 'error' ? 'alert' : 'status');
+  assert.ok(get('auth-banner-message').textContent.includes(message), error);
+  assert.ok(!get('auth-banner-message').textContent.includes('offline-secret'));
+  assert.equal(get('auth-banner-local').hidden, !suggestLocal);
+  assert.deepEqual(historyCalls, [[history.state, '', '/_colab/login?' + new URLSearchParams({ next }) + '#keep']]);
+  const href = new URL(get('oidc-login').href, 'https://console.example.test');
+  assert.equal(href.pathname, '/_colab/api/auth/oidc/login');
+  assert.equal(href.searchParams.get('next'), next);
+  if (suggestLocal) {
+    get('auth-banner-local').listeners.get('click')();
+    assert.equal(get('login-form').hidden, false);
+    assert.equal(get('auth-banner-local').hidden, true);
+  }
+}
+for (const next of ['//evil.com', '/_colab/login', '/_colab/api/auth/oidc/login']) {
+  const view = await mount(statuses(false, true), { next, error_description: 'offline-secret' });
+  assert.equal(view.historyCalls[0][2], '/_colab/login#keep');
+  assert.equal(new URL(view.get('oidc-login').href, 'https://console.example.test').searchParams.get('next'), '/_colab/');
+}
+""")
+
+
+def test_system_view_displays_current_account_and_login_method():
+    run_node(DOM_STUB + """
+import assert from 'node:assert/strict';
+const { systemView } = await import('./app/static/js/components/system_view.js');
+
+globalThis.localStorage = { getItem: () => null };
+TestNode.prototype.setAttribute = function(key, value) {
+  this.attributes[key] = value;
+  if (key === 'hidden') this.hidden = true;
+};
+function* nodes(root) {
+  yield root;
+  for (const child of root.children) if (child instanceof TestNode) yield* nodes(child);
+}
+const findUser = root => [...nodes(root)].find(node => node.className === 'pill system-user');
+
+for (const [authMethod, label] of [['oidc', '· OIDC'], ['local', '· 本地'], ['unknown', '']]) {
+  const username = '<b>Offline & account</b>';
+  globalThis.fetch = async url => {
+    assert.ok(['/_colab/api/auth/me', '/_colab/api/colab-auth/status'].includes(url));
+    const data = url.endsWith('/auth/me') ? { username, auth_method: authMethod } : {};
+    return new Response(JSON.stringify(data));
+  };
+  const view = systemView(() => {});
+  const user = findUser(view.root);
+  assert.equal(user.hidden, true);
+  await new Promise(setImmediate);
+  assert.equal(user.hidden, false);
+  assert.equal(user.title, username);
+  assert.equal(user.children[0].textContent, username);
+  assert.equal(user.children[1].textContent, label);
+  assert.equal(user.children[1].hidden, !label);
+  view.dispose();
+}
+
+for (const outcome of ['invalid', 'unauthorized', 'disposed']) {
+  globalThis.fetch = async url => {
+    const auth = url.endsWith('/auth/me');
+    const data = auth && outcome === 'disposed' ? { username: 'late response', auth_method: 'oidc' } : {};
+    return new Response(JSON.stringify(data), { status: auth && outcome === 'unauthorized' ? 401 : 200 });
+  };
+  const view = systemView(() => {});
+  if (outcome === 'disposed') view.dispose();
+  await new Promise(setImmediate);
+  assert.equal(findUser(view.root).hidden, true);
+  view.dispose();
+}
+""")

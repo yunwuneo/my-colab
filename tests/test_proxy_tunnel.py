@@ -18,7 +18,7 @@ from starlette.requests import ClientDisconnect
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosedError
 
-from app.core.config import SESSION_COOKIE
+from app.core.config import OIDC_TX_COOKIE, SESSION_COOKIE
 from app.models.schemas import TunnelState
 from app.services import proxy_service, tunnel_manager
 from app.services.colab_adapter import ColabError
@@ -429,7 +429,9 @@ async def test_websocket_round_trip_and_effective_activity(application, logged_i
     @upstream.websocket("/ws")
     async def echo(ws: WebSocket):
         assert ws.headers["Cookie"] == "upstream_pref=dark"
-        await ws.accept()
+        await ws.accept(headers=[
+            (b"set-cookie", f"{name}=offline-upstream-cookie".encode()) for name in (SESSION_COOKIE, OIDC_TX_COOKIE)
+        ])
         await ws.send_text("ready")
         try:
             while True:
@@ -449,8 +451,11 @@ async def test_websocket_round_trip_and_effective_activity(application, logged_i
         assert (await logged_in.get("/queue")).status_code == 200
         assert manager.last_activity == 0
         async with app_server(application) as port:
+            headers = ws_cookie(logged_in)
+            headers["Cookie"] += f"; {OIDC_TX_COOKIE}=offline-oidc-binding"
             async with connect(f"ws://127.0.0.1:{port}/ws", origin=f"http://127.0.0.1:{port}", proxy=None,
-                               additional_headers=ws_cookie(logged_in), max_size=32 * 1024 * 1024) as ws:
+                               additional_headers=headers, max_size=32 * 1024 * 1024) as ws:
+                assert "Set-Cookie" not in ws.response.headers
                 assert await asyncio.wait_for(ws.recv(), 4) == "ready"
                 ping = await ws.ping()
                 await asyncio.wait_for(ping, 4)

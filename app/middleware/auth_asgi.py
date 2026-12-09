@@ -1,13 +1,14 @@
 """ASGI authentication, same-origin checks and security headers."""
 import hashlib
+import json
 import logging
 from urllib.parse import quote
 
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse, RedirectResponse
 
-from app.core.config import SESSION_COOKIE
-from app.core.security import SAFE_METHODS, same_origin, validate_next_url, verify_cookie
+from app.core.config import ConfigError, OIDC_CALLBACK_PATH, OIDC_PATH, SESSION_COOKIE
+from app.core.security import SAFE_METHODS, cookie_candidates, same_origin, validate_next_url, verify_cookie
 
 logger = logging.getLogger(__name__)
 
@@ -16,7 +17,10 @@ PUBLIC = {
         "healthz", "login", "css/tokens.css", "css/base.css", "css/components.css", "css/views.css",
         "js/login.js", "assets/icons.svg", "favicon.ico",
     )
-} | {("POST", "/_colab/api/auth/login")}
+} | {
+    ("POST", "/_colab/api/auth/login"), ("GET", "/_colab/api/auth/providers"),
+    ("GET", f"{OIDC_PATH}/login"), ("GET", OIDC_CALLBACK_PATH),
+}
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
     "font-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'self'; "
@@ -24,8 +28,24 @@ CSP = (
 )
 
 
-def credential_id(settings):
+def local_credential_id(settings):
+    if not settings.local_auth_enabled or not settings.password_hash:
+        return None
     return hashlib.sha256(f"{settings.username}\0{settings.password_hash}".encode()).hexdigest()
+
+
+def oidc_credential_id(settings):
+    if not settings.oidc_enabled:
+        return None
+    parameters = (
+        settings.oidc_issuer, settings.oidc_client_id, settings.oidc_client_secret, settings.oidc_redirect_uri,
+        settings.oidc_allowed_subjects, settings.oidc_allowed_emails, settings.oidc_require_email_verified,
+    )
+    return hashlib.sha256(b"oidc\0" + json.dumps(parameters, separators=(",", ":")).encode()).hexdigest()
+
+
+def active_credential_ids(settings):
+    return tuple(value for value in (local_credential_id(settings), oidc_credential_id(settings)) if value is not None)
 
 
 class AuthMiddleware:
@@ -33,26 +53,21 @@ class AuthMiddleware:
         self.app = app
         self.settings = settings
         self.repositories = repositories
-        self.credential = credential_id(settings)
+        self.credentials = active_credential_ids(settings)
+        if not self.credentials:
+            raise ConfigError("At least one authentication method must be enabled (WEB_AUTH_LOCAL_ENABLED or OIDC_ENABLED)")
+        self.oidc_credential = oidc_credential_id(settings)
 
     def authenticate(self, headers):
-        checked = 0
-        for header in headers.getlist("cookie"):
-            for part in header.split(";"):
-                name, separator, token = part.strip().partition("=")
-                if not separator or name != SESSION_COOKIE:
-                    continue
-                checked += 1
-                if token.startswith('"') and token.endswith('"'):
-                    token = token[1:-1]
-                value = verify_cookie(self.settings.session_secret, token)
-                if value is not None:
-                    sid, expires = value
-                    row = self.repositories.get_auth(sid, expires, self.credential)
-                    if row:
-                        return {**row, "sid_hash": sid}
-                if checked == 8:
-                    return None
+        for token in cookie_candidates(headers, SESSION_COOKIE):
+            value = verify_cookie(self.settings.session_secret, token)
+            if value is not None:
+                sid, expires = value
+                row = self.repositories.get_auth(sid, expires, self.credentials)
+                if row:
+                    method = "oidc" if row["credential_id"] == self.oidc_credential else "local"
+                    return {"username": row["username"], "expires_at": row["expires_at"],
+                            "sid_hash": sid, "auth_method": method}
         return None
 
     async def __call__(self, scope, receive, send):

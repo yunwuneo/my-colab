@@ -13,16 +13,48 @@
   <script type="module" src="/_colab/js/login.js"></script>
 </head>
 <body class="entry-page">
-  <main class="entry-card card">
+  <main class="entry-card card" id="login-card" data-mode="loading">
     <div class="entry-mark"><svg aria-hidden="true"><use href="/_colab/assets/icons.svg#aperture"></use></svg></div>
     <p class="entry-brand">my-colab</p>
     <h1>登录暗房</h1>
-    <p class="muted">输入控制台密码，管理 Colab GPU 与 ComfyUI 出图。</p>
-    <form id="login-form" class="entry-form" method="post" action="/_colab/api/auth/login">
-      <label class="field">密码<input id="password" name="password" type="password" required maxlength="1024" autocomplete="current-password" aria-describedby="login-message" autofocus></label>
-      <p id="login-message" class="form-message" role="status"></p>
-      <button class="btn btn-primary" type="submit" disabled>登录 <svg aria-hidden="true"><use href="/_colab/assets/icons.svg#arrow-right"></use></svg></button>
-    </form>
+    <p class="muted" id="entry-subtitle">管理 Colab GPU 与 ComfyUI 出图。</p>
+    <div class="entry-banner" id="auth-banner" hidden>
+      <p id="auth-banner-message" role="status"></p>
+      <button type="button" class="btn btn-small btn-quiet" id="auth-banner-local" hidden>使用本地密码</button>
+    </div>
+    <div class="entry-fallback" id="providers-fallback" hidden>
+      <p role="status">暂时无法检测登录方式，可尝试本地密码登录。</p>
+      <button type="button" class="btn btn-small btn-quiet" id="providers-retry">重新检测</button>
+    </div>
+    <div class="entry-loading" id="providers-skeleton" role="status">
+      <span class="sr-only">正在检测登录方式</span>
+      <span class="entry-skeleton-action skeleton" aria-hidden="true"></span>
+      <span class="entry-skeleton-caption skeleton" aria-hidden="true"></span>
+    </div>
+    <div class="entry-unavailable" id="entry-unavailable" hidden>
+      <p role="status">当前没有可用的登录方式，请联系管理员。</p>
+      <button type="button" class="btn btn-quiet" id="unavailable-retry">重新检测</button>
+    </div>
+    <section class="entry-oidc" id="oidc-section" hidden>
+      <a id="oidc-login" class="btn btn-primary entry-oidc-btn" href="/_colab/api/auth/oidc/login" aria-describedby="oidc-hint">
+        <svg class="entry-oidc-shield" aria-hidden="true"><use href="/_colab/assets/icons.svg#shield"></use></svg>
+        <span class="entry-spinner" id="oidc-spinner" aria-hidden="true" hidden></span>
+        <span id="oidc-label">使用 SSO 登录</span>
+        <svg class="entry-oidc-arrow" aria-hidden="true"><use href="/_colab/assets/icons.svg#arrow-right"></use></svg>
+      </a>
+      <p class="entry-oidc-hint muted" id="oidc-hint"></p>
+    </section>
+    <section class="entry-local" id="local-section" hidden>
+      <button type="button" class="btn btn-quiet entry-local-toggle" id="local-toggle" aria-controls="login-form" aria-expanded="false" hidden>
+        使用本地密码
+        <svg class="entry-chevron" aria-hidden="true"><use href="/_colab/assets/icons.svg#down"></use></svg>
+      </button>
+      <form id="login-form" class="entry-form" method="post" action="/_colab/api/auth/login" hidden>
+        <label class="field">密码<input id="password" name="password" type="password" required maxlength="1024" autocomplete="current-password" aria-describedby="login-message"></label>
+        <p id="login-message" class="form-message" role="status"></p>
+        <button class="btn btn-primary" type="submit" disabled>登录 <svg aria-hidden="true"><use href="/_colab/assets/icons.svg#arrow-right"></use></svg></button>
+      </form>
+    </section>
     <noscript>请启用 JavaScript 以登录控制台。</noscript>
   </main>
 </body>

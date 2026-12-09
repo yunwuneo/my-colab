@@ -18,6 +18,7 @@ Environment=HOME=/opt/my-colab/state
 Environment=XDG_CONFIG_HOME=/opt/my-colab/state/.config
 Environment=HTTP_PROXY=http://127.0.0.1:7890
 Environment=HTTPS_PROXY=http://127.0.0.1:7890
+# Append your self-hosted OIDC issuer host to NO_PROXY/no_proxy if needed.
 Environment=NO_PROXY=127.0.0.1,localhost,::1
 Environment=http_proxy=http://127.0.0.1:7890
 Environment=https_proxy=http://127.0.0.1:7890

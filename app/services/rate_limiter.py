@@ -7,8 +7,11 @@ from app.core.security import trusted_peer
 
 
 class LoginLimiter:
-    def __init__(self, settings):
+    def __init__(self, settings, window_seconds=900, per_ip_limit=5, global_limit=20):
         self.settings = settings
+        self.window_seconds = window_seconds
+        self.per_ip_limit = per_ip_limit
+        self.global_limit = global_limit
         self.global_attempts = deque()
         self.addresses = OrderedDict()
 
@@ -30,9 +33,9 @@ class LoginLimiter:
         now = time.monotonic()
         recent = self.addresses.get(address, deque())
         for attempts in (recent, self.global_attempts):
-            while attempts and attempts[0] <= now - 900:
+            while attempts and attempts[0] <= now - self.window_seconds:
                 attempts.popleft()
-        if len(self.global_attempts) >= 20 or len(recent) >= 5:
+        if len(self.global_attempts) >= self.global_limit or len(recent) >= self.per_ip_limit:
             return False
         recent.append(now)
         self.global_attempts.append(now)

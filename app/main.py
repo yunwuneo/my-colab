@@ -15,6 +15,7 @@ from app.api import (
 from app.core.config import ConfigError, Settings
 from app.core.events import EventBus
 from app.core.logging import configure_logging, redact
+from app.core.oidc import OIDCClient
 from app.db.database import Database
 from app.db.repositories import Repositories
 from app.middleware.auth_asgi import AuthMiddleware
@@ -39,6 +40,7 @@ def create_app(settings: Settings | None = None):
         raise SystemExit(2) from None
 
     redact.register(settings.password_hash, settings.session_secret.decode(errors="ignore"), settings.lms_private_key,
+                    settings.oidc_client_secret,
                     *settings.tokens.values(), static=True)
     repo = Repositories(Database(settings.state_dir / "my_colab.db"))
     presets = PresetService(settings)
@@ -59,6 +61,8 @@ def create_app(settings: Settings | None = None):
         manager.slots["text"].pre_cleanup_hook = chat.abort_active
         watchdog = WatchdogController(manager, state.logs, chat_service=chat)
         async with AsyncExitStack() as cleanup:
+            if state.oidc is not None:
+                cleanup.push_async_callback(state.oidc.close)
             cleanup.push_async_callback(adapter.reload)
             cleanup.push_async_callback(state.proxy.close)
             cleanup.push_async_callback(manager.shutdown)
@@ -73,6 +77,8 @@ def create_app(settings: Settings | None = None):
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     app.state.settings, app.state.repo, app.state.presets = settings, repo, presets
     app.state.events, app.state.limiter = bus, LoginLimiter(settings)
+    app.state.oidc_limiter = LoginLimiter(settings, window_seconds=900, per_ip_limit=20, global_limit=60)
+    app.state.oidc = OIDCClient(settings) if settings.oidc_enabled else None
     app.add_middleware(AuthMiddleware, settings=settings, repositories=repo)
 
     @app.exception_handler(HTTPException)

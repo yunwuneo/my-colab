@@ -1,7 +1,10 @@
 """Database operations used by HTTP handlers and lifecycle tasks."""
+import hmac
 import json
 import time
 from uuid import uuid4
+
+AUDIT_INSERT = "INSERT INTO audit_events(created_at,action,subject,details) VALUES (?,?,?,?)"
 
 
 class Repositories:
@@ -38,19 +41,63 @@ class Repositories:
             self._put_state(db, values)
             db.executemany("DELETE FROM kv_state WHERE key=?", ((key,) for key in remove))
 
-    def add_auth(self, sid_hash, username, expires, credential_id):
+    def add_auth(self, sid_hash, username, expires, credential_id,
+                 valid_credential_ids: tuple[str, ...] | str | None = None, *, revoke_sid_hashes=(), audit_event=None):
+        valid = credential_id if valid_credential_ids is None else valid_credential_ids
+        valid = (valid,) if isinstance(valid, str) else valid
+        if not valid or credential_id not in valid:
+            raise ValueError("invalid credential_id")
+        placeholders = ",".join("?" for _ in valid)
         now = time.time()
         with self.db.connection() as db:
-            db.execute("DELETE FROM auth_sessions WHERE expires_at<=? OR credential_id!=?", (now, credential_id))
+            db.execute(f"DELETE FROM auth_sessions WHERE expires_at<=? OR credential_id NOT IN ({placeholders})",
+                       (now, *valid))
+            if revoke_sid_hashes:
+                db.executemany("DELETE FROM auth_sessions WHERE sid_hash=?", ((sid,) for sid in revoke_sid_hashes))
             db.execute("INSERT INTO auth_sessions VALUES (?, ?, ?, ?, ?)",
                        (sid_hash, username, expires, credential_id, now))
+            if audit_event is not None:
+                action, details = audit_event
+                db.execute(AUDIT_INSERT, (now, action, username, json.dumps(details)))
 
-    def get_auth(self, sid_hash, expires, credential_id):
-        return self._one("SELECT username, expires_at FROM auth_sessions WHERE sid_hash=? AND expires_at=? AND credential_id=? AND expires_at>?",
-                         (sid_hash, expires, credential_id, time.time()))
+    def get_auth(self, sid_hash, expires, valid_credential_ids: tuple[str, ...] | str):
+        valid = (valid_credential_ids,) if isinstance(valid_credential_ids, str) else valid_credential_ids
+        if not valid:
+            return None
+        placeholders = ",".join("?" for _ in valid)
+        return self._one("SELECT username, expires_at, credential_id FROM auth_sessions "
+                         f"WHERE sid_hash=? AND expires_at=? AND credential_id IN ({placeholders}) AND expires_at>?",
+                         (sid_hash, expires, *valid, time.time()))
 
     def revoke_auth(self, sid_hash):
         self._write("DELETE FROM auth_sessions WHERE sid_hash=?", (sid_hash,))
+
+    def put_oidc_tx(self, state_hash, payload, *, max_pending=64) -> bool:
+        with self.db.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM kv_state WHERE key >= 'oidc_tx:' AND key < 'oidc_tx;' "
+                       "AND CASE WHEN json_valid(value) THEN COALESCE(json_extract(value, '$.expires_at') <= ?, 1) "
+                       "ELSE 1 END", (time.time(),))
+            pending = db.execute("SELECT COUNT(*) FROM kv_state WHERE key >= 'oidc_tx:' AND key < 'oidc_tx;'").fetchone()[0]
+            if pending >= max_pending:
+                return False
+            return bool(db.execute("INSERT INTO kv_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
+                                   (f"oidc_tx:{state_hash}", json.dumps(payload))).rowcount)
+
+    def consume_oidc_tx(self, state_hash, bind_hashes) -> tuple[str, dict | None]:
+        key = f"oidc_tx:{state_hash}"
+        with self.db.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT value FROM kv_state WHERE key=?", (key,)).fetchone()
+            if row is None:
+                return "missing", None
+            payload = json.loads(row["value"])
+            if not any(hmac.compare_digest(payload["bind_hash"], candidate) for candidate in bind_hashes):
+                return "mismatch", None
+            db.execute("DELETE FROM kv_state WHERE key=?", (key,))
+            if payload["expires_at"] <= time.time():
+                return "expired", payload
+            return "ok", payload
 
     def save_session(self, session, *, state_values=None):
         columns = ("id", "name", "endpoint", "preset_id", "driver", "gpu", "high_mem", "state", "created_at",
@@ -115,8 +162,7 @@ class Repositories:
         return json.loads(row["data"]) if row else None
 
     def audit(self, action, subject=None, details=None):
-        self._write("INSERT INTO audit_events(created_at,action,subject,details) VALUES (?,?,?,?)",
-                    (time.time(), action, subject, json.dumps(details or {})))
+        self._write(AUDIT_INSERT, (time.time(), action, subject, json.dumps(details or {})))
 
     def create_conversation(self, conversation=None, **fields):
         values = {**(conversation or {}), **fields}

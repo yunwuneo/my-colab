@@ -31,7 +31,11 @@ export function systemView(refreshStatus) {
     await post('/auth/logout');
     location.replace('/_colab/login');
   }), { kind: 'btn-quiet' });
-  const root = el('div', {}, heading('系统设置', '管理账户凭证、连接与主机资源。', logout),
+  const username = el('span', { class: 'system-user-name' });
+  const loginMethod = el('span');
+  const user = el('span', { class: 'pill system-user', hidden: true }, username, loginMethod);
+  const accountActions = el('div', { class: 'system-account' }, user, logout);
+  const root = el('div', {}, heading('系统设置', '管理账户凭证、连接与主机资源。', accountActions),
     el('div', { class: 'system-grid' },
       card('Colab OAuth', 'key', oauthDetails, el('div', { class: 'actions' }, renew,
         button('检查授权', event => withButton(event, readAccount), { glyph: 'refresh', kind: 'btn-quiet' }))),
@@ -81,6 +85,15 @@ export function systemView(refreshStatus) {
 
   drawAccount();
   void readAccount().catch(error => { if (error.name !== 'AbortError') toast(error.message, { kind: 'error' }); });
+  void api('/auth/me', { signal: controller.signal }).then(auth => {
+    if (controller.signal.aborted || typeof auth?.username !== 'string' || !auth.username) return;
+    username.textContent = auth.username;
+    user.title = auth.username;
+    const methodLabel = auth.auth_method === 'oidc' ? '· OIDC' : auth.auth_method === 'local' ? '· 本地' : '';
+    loginMethod.textContent = methodLabel;
+    loginMethod.hidden = !methodLabel;
+    user.hidden = false;
+  }).catch(() => {});
 
   return {
     root,

@@ -8,14 +8,21 @@ from collections import OrderedDict, deque
 
 DYNAMIC_SECRET_LIMIT = 128
 
+SECRET_FIELDS = (
+    r"authorization|cookie|set-cookie|my_colab_session|my_colab_oidc|x-agent-token|"
+    r"x-colab-runtime-proxy-token|refresh_token|access_token|oidc_client_secret|client_secret|"
+    r"id_token|nonce|agent_token|code_verifier|password|hf_token|civitai_token"
+)
 PATTERNS = (
     (re.compile(r"(?im)^((?:set-)?cookie:[ \t]*)[^\r\n]+"), r"\1[redacted]"),
-    (re.compile(r"(?i)([?&](?:colab-runtime-proxy-token|access_token|refresh_token|token|code)=)[^&\s]+"),
+    (re.compile(rf"(?i)([?&](?:{SECRET_FIELDS}|colab-runtime-proxy-token|token|code|state|session_state|error_description)=)[^&\s]+"),
      r"\1[redacted]"),
     (re.compile(r"(?i)(\bbearer\s+)[^\s\"',;]+"), r"\1[redacted]"),
-    (re.compile(r"""(?i)((?:authorization|cookie|set-cookie|my_colab_session|x-agent-token|x-colab-runtime-proxy-token|refresh_token|access_token|client_secret|agent_token|code_verifier|password|hf_token|civitai_token)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,}]+)"""), r"\1[redacted]"),
+    (re.compile(r"(?i)(\bbasic\s+)[A-Za-z0-9+/]+={0,2}(?=$|[\s\"',;])"), r"\1[redacted]"),
+    (re.compile(rf"""(?i)(?<![\w?&-])((?:{SECRET_FIELDS})["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,}}]+)"""), r"\1[redacted]"),
     (re.compile(r"\bhf_[A-Za-z0-9_-]+"), "[redacted]"),
-    (re.compile(r"\bv1\.[\w-]{43}\.\d+\.[\w-]+"), "[redacted]"),
+    (re.compile(r"\b(?:v1|oidc1)\.[\w-]{43}\.\d+\.[\w-]+"), "[redacted]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"), "[redacted]"),
 )
 
 

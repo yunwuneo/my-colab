@@ -20,6 +20,7 @@
   <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M15 5V4H4v11h1"/></symbol>
   <symbol id="download" viewBox="0 0 24 24"><path d="M12 4v11m-4-4 4 4 4-4M4 16v4h16v-4"/></symbol>
   <symbol id="key" viewBox="0 0 24 24"><circle cx="8.5" cy="9" r="4.5"/><path d="m12 12 8 8m-2-2 2-2m-5-1 2-2"/></symbol>
+  <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5.5c0 4.6 3 7.9 7 9.5 4-1.6 7-4.9 7-9.5V6l-7-3Z"/><path d="m9.5 12 1.8 1.8 3.4-3.6"/></symbol>
   <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14m-7-7v14"/></symbol>
   <symbol id="up" viewBox="0 0 24 24"><path d="m5 14 7-7 7 7"/></symbol>
   <symbol id="down" viewBox="0 0 24 24"><path d="m5 10 7 7 7-7"/></symbol>
