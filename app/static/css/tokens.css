@@ -35,6 +35,23 @@
   --radius: 12px;
   --radius-sm: 7px;
   --shell-width: 1280px;
+  --bg-sidebar: #0E1013;
+  --bg-think: #0D0F13;
+  --bg-code: #07080A;
+  --bg-code-head: #15181D;
+  --bg-user-msg: #181B20;
+  --accent-text: #38BDF8;
+  --accent-text-hover: #67CEFA;
+  --accent-text-ink: #041926;
+  --hero-image-end: #141C1B;
+  --hero-image-border: #2D3D39;
+  --hero-text-end: #111A22;
+  --hero-text-border: #263A4B;
+  --chat-sidebar-width: 268px;
+  --chat-shell-width: 1440px;
+  --chat-column-width: 820px;
+  --chat-measure: 72ch;
+  --chat-composer-max: 196px;
   --shadow: 0 18px 60px rgb(0 0 0 / .44);
 }
 [data-state="IDLE"] { --state: var(--idle); }
@@ -46,3 +63,6 @@
 [data-state="BUSY"] { --state: var(--busy); }
 [data-state="STOPPING"] { --state: var(--stopping); }
 [data-state="ERROR"], [data-state="ORPHAN"] { --state: var(--critical); }
+
+[data-slot="image"], [data-driver="comfyui"] { --slot-accent: var(--accent-comfy); }
+[data-slot="text"], [data-driver="llama_cpp"] { --slot-accent: var(--accent-text); }

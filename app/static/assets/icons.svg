@@ -31,4 +31,13 @@
   <symbol id="film" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4m10 0h4M3 15h4m10 0h4"/></symbol>
   <symbol id="audio" viewBox="0 0 24 24"><path d="M3 11v2m4-5v8m5-12v16m5-13v10m4-6v2"/></symbol>
   <symbol id="link" viewBox="0 0 24 24"><path d="m9 15 6-6m-6 9-1 1a3.5 3.5 0 0 1-5-5l4-4a3.5 3.5 0 0 1 5 0m3-4 1-1a3.5 3.5 0 0 1 5 5l-4 4a3.5 3.5 0 0 1-5 0"/></symbol>
+  <symbol id="chat" viewBox="0 0 24 24"><path d="M4 4h16v12H10l-6 4zM8 9h8m-8 3h5"/></symbol>
+  <symbol id="send" viewBox="0 0 24 24"><path d="M3 4l18 8-18 8 3-8zm3 8h15"/></symbol>
+  <symbol id="arrow-down" viewBox="0 0 24 24"><path d="M12 4v15m-6-6 6 6 6-6"/></symbol>
+  <symbol id="sidebar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M5 8h2m-2 4h2"/></symbol>
+  <symbol id="edit" viewBox="0 0 24 24"><path d="m4 16 12-12 4 4L8 20H4zm10-10 4 4"/></symbol>
+  <symbol id="thought" viewBox="0 0 24 24"><path d="M9 17v-2a6 6 0 1 1 6 0v2zm0 3h6m-3-8v5"/></symbol>
+  <symbol id="more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+  <symbol id="file-text" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zm9 0v6h5M8 13h8m-8 4h8"/></symbol>
+  <symbol id="braces" viewBox="0 0 24 24"><path d="M9 4H7v5l-3 3 3 3v5h2m6-16h2v5l3 3-3 3v5h-2"/></symbol>
 </svg>

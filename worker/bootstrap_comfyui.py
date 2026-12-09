@@ -2,6 +2,8 @@
 """Install a ComfyUI manifest and start its loopback service using only stdlib."""
 from __future__ import annotations
 
+import contextlib
+import errno
 import hashlib
 import ipaddress
 import json
@@ -11,18 +13,27 @@ import select
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 ROOT = Path("/content/ComfyUI")
 STATUS = Path("/tmp/my_colab_bootstrap_status.json")
 PHASE = Path("/tmp/my_colab_phase")
 COMFY_LOG = Path("/tmp/comfyui.log")
+KEEPALIVE = Path("/tmp/my_colab_keepalive")
+SECRET_QUERY_KEYS = frozenset({
+    "token", "access_token", "refresh_token", "api_key", "apikey", "key", "secret",
+    "password", "auth", "authorization", "sig", "signature", "jwt", "code",
+    "x-amz-signature", "x-amz-credential", "x-amz-security-token", "x-goog-signature",
+    "x-goog-credential", "colab-runtime-proxy-token",
+})
+HF_QUERY_TOKEN = re.compile(r"hf_[A-Za-z0-9_-]{8,}", re.I | re.ASCII)
 DOMAINS = frozenset({
     "huggingface.co", "hf.co", "civitai.com", "github.com",
     "raw.githubusercontent.com", "objects.githubusercontent.com",
@@ -71,7 +82,7 @@ def domain_matches(host: str, domain: str) -> bool:
 
 
 def download_host(url: str, *, previous_host: str | None = None) -> str:
-    if any(ord(char) < 33 or ord(char) == 127 for char in url) or "\\" in url:
+    if any(char.isspace() or ord(char) < 33 or 127 <= ord(char) <= 159 for char in url) or "\\" in url:
         raise ValueError("invalid URL")
     split = urlsplit(url)
     host = split.hostname
@@ -81,11 +92,27 @@ def download_host(url: str, *, previous_host: str | None = None) -> str:
                         and CIVITAI_R2.fullmatch(host))
     if (
         split.scheme != "https" or not host or split.username is not None
-        or split.password is not None or split.port not in (None, 443) or split.fragment
+        or split.password is not None or split.port not in (None, 443) or "#" in url
         or not allowed
     ):
         raise ValueError("HTTPS download host is not allowlisted")
     return host
+
+
+def reject_secret_query(url: str) -> None:
+    raw_query = urlsplit(url).query
+    for segment in re.split(r"[&;]", raw_query):
+        if not segment:
+            continue
+        for key, value in parse_qsl(segment, keep_blank_values=True):
+            cleaned_key = "".join(ch for ch in key if ord(ch) >= 33 and not (127 <= ord(ch) <= 159)).lower()
+            if cleaned_key in SECRET_QUERY_KEYS or HF_QUERY_TOKEN.search(key) or HF_QUERY_TOKEN.search(value):
+                raise ValueError("url_secret_query_forbidden")
+
+
+def sanitize_display_url(url: str) -> str:
+    split = urlsplit(url)
+    return f"https://{split.hostname}{split.path}"
 
 
 def public_address(value: str) -> str:
@@ -123,6 +150,53 @@ def model_path(value: str) -> tuple[str, ...]:
     ):
         raise ValueError("invalid model path")
     return parts
+
+
+def validate_model_path_bytes(value: str) -> str:
+    parts = model_path(value)
+    if any(len(part.encode("utf-8")) > 255 for part in parts) or len(f".{parts[-1]}.part".encode("utf-8")) > 255:
+        raise ValueError("invalid model path")
+    return value
+
+
+def validate_tokens(tokens) -> None:
+    if not isinstance(tokens, dict) or set(tokens) - TOKENS or any(
+        not isinstance(value, str) or not re.fullmatch(r"[!-~]{1,2048}", value)
+        or '"' in value or "\\" in value for value in tokens.values()
+    ):
+        raise ValueError("invalid_tokens")
+
+
+def validate_download_payload(payload) -> None:
+    checksum = payload.get("sha256")
+    size = payload.get("size_bytes")
+    if (
+        set(payload) - {"id", "url", "path", "sha256", "size_bytes", "overwrite", "tokens"}
+        or not isinstance(payload.get("id"), str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", payload["id"])
+        or type(payload.get("overwrite", False)) is not bool
+        or checksum is not None and (not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", checksum))
+        or size is not None and (type(size) is not int or not 0 < size <= 2**50)
+    ):
+        raise ValueError("invalid_request")
+    url = payload.get("url")
+    try:
+        if not isinstance(url, str) or not 1 <= len(url) <= 4096:
+            raise ValueError
+        url.encode("utf-8")
+        host = download_host(url)
+    except ValueError:
+        raise ValueError("invalid_download_url") from None
+    reject_secret_query(url)
+    try:
+        if not isinstance(payload.get("path"), str):
+            raise ValueError
+        validate_model_path_bytes(payload["path"])
+    except ValueError:
+        raise ValueError("invalid_model_path") from None
+    tokens = payload.get("tokens", {})
+    validate_tokens(tokens)
+    if set(tokens) - {token_name(host)}:
+        raise ValueError("invalid_tokens")
 
 
 def github_repo(url: str) -> str:
@@ -188,52 +262,132 @@ def safe_destination(value: str) -> Path:
     return dest
 
 
-def file_hash(path: Path) -> str:
+def download_destination(value: str, *, create: bool = False, check_dest: bool = True) -> tuple[Path, Path]:
+    parts = model_path(validate_model_path_bytes(value))
+    current = ROOT
+    if not stat.S_ISDIR(current.lstat().st_mode):
+        raise ValueError("invalid model root")
+    for component in ("models", *parts[:-1]):
+        current /= component
+        if create:
+            current.mkdir(exist_ok=True)
+        try:
+            if not stat.S_ISDIR(current.lstat().st_mode):
+                raise ValueError("invalid model directory")
+        except FileNotFoundError:
+            if create:
+                raise
+    dest = current / parts[-1]
+    part = dest.with_name(f".{dest.name}.part")
+    for path in ((dest, part) if check_dest else (part,)):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("invalid model destination")
+    return dest, part
+
+
+def file_hash(path: Path, progress=None) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
+            if progress:
+                progress()
     return digest.hexdigest()
 
 
 def transfer_size(headers, initial):
-    if not headers.startswith(b"HTTP/"):
-        return None, None
     lines = headers.splitlines()
-    status = lines[0].split()[1].decode()
+    status_line = lines[0].split() if lines else []
+    if len(status_line) < 2 or not headers.startswith(b"HTTP/") or not status_line[1].isdigit():
+        return None, None, None
+    status = status_line[1].decode()
+    length = total = media_type = None
     for line in lines[1:]:
         key, _, value = line.partition(b":")
         if key.lower() == b"content-range" and status in ("206", "416"):
-            total = value.rpartition(b"/")[2].strip()
-            if total.isdigit():
-                return status, int(total)
+            size = value.rpartition(b"/")[2].strip()
+            if size.isdigit():
+                total = int(size)
         if key.lower() == b"content-length" and status in ("200", "206"):
             size = value.strip()
             if size.isdigit():
-                length = int(size)
-                return status, length + (initial if status == "206" else 0)
-    return status, None
+                length = int(size) + (initial if status == "206" else 0)
+        if key.lower() == b"content-type":
+            media_type = value.split(b";", 1)[0].strip().lower().decode("ascii", errors="replace")
+    return status, total if total is not None else length, media_type
 
 
-def run_download(url, part, tokens, update, expected):
+DOWNLOAD_ERRORS = {
+    "runtime_not_ready": "ComfyUI is not ready",
+    "file_exists": "destination file already exists",
+    "insufficient_disk_space": "insufficient free disk space",
+    "http_auth_failed": "download host denied access",
+    "http_not_found": "download file not found",
+    "http_rate_limited": "download host rate limit exceeded",
+    "download_timeout": "download timed out",
+    "too_many_redirects": "too many model redirects",
+    "redirect_host_blocked": "redirect host is not allowlisted",
+    "non_public_address": "non-public download address",
+    "dns_resolution_failed": "download host DNS resolution failed",
+    "unexpected_html_response": "download returned HTML",
+    "empty_file": "downloaded file is empty",
+    "size_mismatch": "downloaded size does not match",
+    "sha256_mismatch": "downloaded SHA-256 does not match",
+    "invalid_destination": "invalid model destination",
+    "transfer_failed": "model transfer failed",
+    "worker_stopped": "download worker stopped",
+}
+
+
+class DownloadError(RuntimeError, ValueError):
+    def __init__(self, code, message=None):
+        super().__init__(message or DOWNLOAD_ERRORS[code])
+        self.code = code
+
+
+def run_download(url, part, tokens, update, expected, *, resume: bool = True, max_time: int = 1800,
+                 speed_limit: int = 10240, min_free_bytes: int = 128 * 1024 * 1024,
+                 reject_html: bool = False):
     previous_host = None
+    deadline = time.monotonic() + max_time
     for _ in range(9):
-        host = download_host(url, previous_host=previous_host)
-        addresses = resolve_public(host)
+        if time.monotonic() >= deadline:
+            raise DownloadError("download_timeout")
+        try:
+            host = download_host(url, previous_host=previous_host)
+        except ValueError:
+            if previous_host is None:
+                raise
+            raise DownloadError("redirect_host_blocked") from None
+        try:
+            addresses = resolve_public(host)
+        except OSError:
+            raise DownloadError("dns_resolution_failed") from None
+        except ValueError as exc:
+            if str(exc) == "non-public download address":
+                raise DownloadError("non_public_address") from None
+            raise DownloadError("dns_resolution_failed") from None
         resolved = ",".join(f"[{value}]" if ":" in value else value for value in addresses)
         token = token_header(host, tokens)
         config = f"url = {json.dumps(url, ensure_ascii=False)}\n"
         if token:
             config += f"header = {json.dumps('Authorization: Bearer ' + token)}\n"
         initial = part.stat().st_size
-        max_size = shutil.disk_usage("/content").free - 128 * 1024 * 1024
+        max_size = shutil.disk_usage(part.parent).free - min_free_bytes
         if max_size <= 0:
-            raise RuntimeError("insufficient free disk space")
+            raise DownloadError("insufficient_disk_space")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise DownloadError("download_timeout")
         proc = subprocess.Popen([
-            "curl", "-q", "--config", "-", "--silent", "--fail", "--proto", "=https",
-            "--noproxy", "*", "--connect-timeout", "15", "--speed-limit", "1024",
-            "--speed-time", "90", "--max-time", "1800", "--max-filesize", str(max_size),
-            "--resolve", f"{host}:443:{resolved}", "--continue-at", "-", "--output", str(part),
+            "curl", "-q", "--config", "-", "--silent", "--fail", "--proto", "=https", "--globoff", "--no-buffer",
+            "--noproxy", "*", "--connect-timeout", "15", "--speed-limit", str(speed_limit),
+            "--speed-time", "90", "--max-time", str(max(1, int(remaining))), "--max-filesize", str(max_size),
+            "--resolve", f"{host}:443:{resolved}", *(["--continue-at", "-"] if resume else []), "--output", str(part),
             "--dump-header", "-", "--write-out", "\n%{response_code}\n%{redirect_url}\n",
         ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=clean_env())
         try:
@@ -241,10 +395,12 @@ def run_download(url, part, tokens, update, expected):
                 pipe.write(config.encode())
             start = time.monotonic()
             result = bytearray()
-            headers = b""
+            header_end = 0
             total = expected
             status = None
             while True:
+                if time.monotonic() >= deadline:
+                    raise DownloadError("download_timeout")
                 readable, _, _ = select.select([proc.stdout], [], [], 0.5)
                 if readable:
                     chunk = os.read(proc.stdout.fileno(), 8192)
@@ -252,17 +408,30 @@ def run_download(url, part, tokens, update, expected):
                         break
                     result.extend(chunk)
                     if len(result) > 65536:
-                        raise RuntimeError("download response headers exceeded limit")
-                    if not headers and b"\r\n\r\n" in result:
-                        headers = bytes(result).split(b"\r\n\r\n", 1)[0]
-                        status, inferred = transfer_size(headers, initial)
+                        raise DownloadError("transfer_failed", "download response headers exceeded limit")
+                    while status is None:
+                        end = result.find(b"\r\n\r\n", header_end)
+                        if end == -1:
+                            break
+                        status, inferred, media_type = transfer_size(result[header_end:end], initial)
+                        header_end = end + 4
+                        if status and status.startswith("1"):
+                            status = None
+                            continue
                         total = expected or inferred
+                        if reject_html and status in ("200", "206") and media_type in ("text/html", "application/xhtml+xml"):
+                            raise DownloadError("unexpected_html_response")
+                        break
                 if status in ("200", "206"):
                     size = part.stat().st_size
                     update(size, max(size - initial, 0) / max(time.monotonic() - start, 1), total)
-                if shutil.disk_usage("/content").free < 128 * 1024 * 1024:
-                    raise RuntimeError("insufficient free disk space")
-            proc.wait(timeout=5)
+                if shutil.disk_usage(part.parent).free < min_free_bytes:
+                    raise DownloadError("insufficient_disk_space")
+            try:
+                proc.wait(timeout=max(0, min(5, deadline - time.monotonic())))
+            except subprocess.TimeoutExpired:
+                code = "download_timeout" if time.monotonic() >= deadline else "transfer_failed"
+                raise DownloadError(code) from None
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -270,18 +439,161 @@ def run_download(url, part, tokens, update, expected):
             proc.stdout.close()
         lines = result.decode(errors="replace").split("\n")
         status, redirect = lines[-3:-1] if len(lines) >= 3 else ("000", "")
-        if status.startswith("3") and redirect:
+        if proc.returncode == 63:
+            raise DownloadError("insufficient_disk_space")
+        if proc.returncode == 28 or time.monotonic() >= deadline:
+            raise DownloadError("download_timeout")
+        if status in ("401", "403", "404", "429"):
+            raise DownloadError({"401": "http_auth_failed", "403": "http_auth_failed",
+                                 "404": "http_not_found", "429": "http_rate_limited"}[status])
+        if proc.returncode == 0 and status.startswith("3") and redirect:
             if part.stat().st_size != initial:
                 with part.open("r+b") as stream:
                     stream.truncate(initial)
             url, previous_host = redirect, host
             continue
-        if status == "416" and initial and (expected or total) == initial:
+        if resume and status == "416" and initial and (expected or total) == initial:
             return
         if proc.returncode or status not in ("200", "206"):
-            raise RuntimeError(f"model transfer failed (HTTP {status}, curl {proc.returncode})")
+            raise DownloadError("transfer_failed")
         return
-    raise RuntimeError("too many model redirects")
+    raise DownloadError("too_many_redirects")
+
+
+class DownloadCancelled(Exception):
+    pass
+
+
+def download_event(event, **fields):
+    print(json.dumps({"event": event, **fields}), flush=True)
+
+
+def publish_model(part, dest, overwrite):
+    if overwrite:
+        os.replace(part, dest)
+        return
+    try:
+        os.link(part, dest, follow_symlinks=False)
+    except FileExistsError:
+        raise DownloadError("file_exists") from None
+    part.unlink()
+
+
+def download_one(*, restore_signal=True) -> int:
+    tokens = {}
+    path = None
+    owns_part = cancelled = committing = False
+    last_emit = float("-inf")
+    last_touch_at = time.monotonic()
+    last_touch_bytes = 0
+    min_free = 512 * 1024 * 1024
+
+    def cancel(_signum, _frame):
+        nonlocal cancelled
+        if not cancelled and not committing:
+            cancelled = True
+            raise DownloadCancelled
+
+    def touch(now):
+        nonlocal last_touch_at
+        last_touch_at = now
+        with contextlib.suppress(OSError):
+            KEEPALIVE.touch()
+
+    verify_started = None
+
+    def verify_progress():
+        now = time.monotonic()
+        if verify_started is not None and now - verify_started <= 300 and now - last_touch_at >= 30:
+            touch(now)
+
+    def update(size, speed, total):
+        nonlocal last_emit, last_touch_bytes
+        now = time.monotonic()
+        if now - last_emit >= 0.5:
+            last_emit = now
+            download_event("progress", bytes_downloaded=size, total_bytes=total, speed_bps=round(speed),
+                           percent=round(min(100, size * 100 / total), 1) if total else None)
+        if size - last_touch_bytes >= 64 * 1024 and now - last_touch_at >= 30:
+            last_touch_bytes = size
+            touch(now)
+
+    previous = signal.signal(signal.SIGTERM, cancel)
+    try:
+        payload = json.load(sys.stdin)
+        if not isinstance(payload, dict):
+            raise DownloadError("transfer_failed")
+        tokens = payload.get("tokens", {})
+        if not ROOT.is_dir() or ROOT.is_symlink():
+            raise DownloadError("runtime_not_ready")
+        try:
+            validate_download_payload(payload)
+        except ValueError as exc:
+            code = "invalid_destination" if str(exc) == "invalid_model_path" else "transfer_failed"
+            raise DownloadError(code) from None
+        path = payload["path"]
+        overwrite = payload.get("overwrite", False)
+        expected = payload.get("size_bytes")
+        try:
+            dest, part = download_destination(path, create=True)
+        except ValueError:
+            raise DownloadError("invalid_destination") from None
+        if not overwrite and dest.exists():
+            raise DownloadError("file_exists")
+        if expected and shutil.disk_usage(dest.parent).free < expected + min_free:
+            raise DownloadError("insufficient_disk_space")
+        part.unlink(missing_ok=True)
+        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        os.close(fd)
+        owns_part = True
+        try:
+            run_download(payload["url"], part, tokens, update, expected, resume=False,
+                         max_time=1800, speed_limit=10240, min_free_bytes=min_free, reject_html=True)
+        finally:
+            tokens.clear()
+        dest, part = download_destination(path)
+        size = part.stat().st_size
+        if not size:
+            raise DownloadError("empty_file")
+        if expected and size != expected:
+            raise DownloadError("size_mismatch")
+        checksum = payload.get("sha256")
+        if checksum:
+            verify_started = time.monotonic()
+            download_event("verifying", bytes_downloaded=size, total_bytes=size, speed_bps=0, percent=100.0)
+            if file_hash(part, verify_progress) != checksum.lower():
+                raise DownloadError("sha256_mismatch")
+        dest, part = download_destination(path)
+        committing = True
+        publish_model(part, dest, overwrite)
+        owns_part = False
+        download_event("done", bytes_downloaded=size, total_bytes=size, speed_bps=0, percent=100.0)
+        return 0
+    except (Exception, KeyboardInterrupt) as exc:
+        committing = True
+        if owns_part:
+            with contextlib.suppress(OSError, ValueError):
+                download_destination(path, check_dest=False)[1].unlink(missing_ok=True)
+        if cancelled or isinstance(exc, KeyboardInterrupt):
+            download_event("cancelled")
+        else:
+            code = "transfer_failed"
+            if isinstance(exc, DownloadError):
+                code = exc.code
+            elif isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
+                code = "insufficient_disk_space"
+            elif isinstance(exc, (ValueError, OSError)) and (
+                isinstance(exc, OSError) and exc.errno in (errno.ELOOP, errno.ENOTDIR)
+                or isinstance(exc, ValueError) and str(exc).startswith("invalid model")
+            ):
+                code = "invalid_destination"
+            download_event("error", error_code=code, error=DOWNLOAD_ERRORS[code])
+        return 1
+    finally:
+        if isinstance(tokens, dict):
+            tokens.clear()
+        if restore_signal:
+            signal.signal(signal.SIGTERM, previous)
 
 
 class Bootstrap:
@@ -342,7 +654,7 @@ class Bootstrap:
                 raise RuntimeError("insufficient free disk space")
             part.touch(exist_ok=True)
             try:
-                run_download(url, part, self.tokens, update, expected)
+                run_download(url, part, self.tokens, update, expected, speed_limit=1024)
                 if (
                     part.stat().st_size == 0 or (expected and part.stat().st_size != expected)
                     or (checksum and file_hash(part) != checksum.lower())
@@ -424,7 +736,7 @@ def main() -> int:
     except (Exception, KeyboardInterrupt) as exc:
         bootstrap.stop()
         # Command/library exceptions may contain URLs or request headers.
-        message = str(exc) if type(exc) is RuntimeError else type(exc).__name__
+        message = str(exc) if type(exc) in (RuntimeError, DownloadError) else type(exc).__name__
         cancelled = isinstance(exc, (InterruptedError, KeyboardInterrupt))
         bootstrap.status.update(state="cancelled" if cancelled else "error", exit_code=1, error=message)
         atomic_write(PHASE, "ERROR")
@@ -437,4 +749,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(download_one(restore_signal=False) if sys.argv[1:] == ["--download-one"] else main())

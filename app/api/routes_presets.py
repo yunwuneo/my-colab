@@ -1,13 +1,14 @@
 from fastapi import APIRouter, Request
 
-from app.models.presets import Preset
+from app.models.presets import DriverName, Preset
+from app.models.schemas import SlotName
 
 router = APIRouter(prefix="/_colab/api/presets")
 
 
 @router.get("")
-async def list_presets(request: Request):
-    return {"presets": request.app.state.presets.list()}
+async def list_presets(request: Request, driver: DriverName | None = None, slot: SlotName | None = None):
+    return {"presets": request.app.state.presets.list(driver=driver, slot=slot)}
 
 
 @router.post("", status_code=201)

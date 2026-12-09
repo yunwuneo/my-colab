@@ -2,7 +2,7 @@ import { connectEvents } from './sse.js';
 import { api } from './api.js';
 import { downloadRows, pipelineSteps } from './components/boot_pipeline.js';
 import { withButton } from './components/toast.js';
-import { button, el, hasBillingWarning, provisioning, running, statusLabel, statusPill } from './utils/format.js';
+import { button, el, hasBillingWarning, provisioning, running, statusLabel, statusPill, uncleanedEndpoints } from './utils/format.js';
 
 const info = document.getElementById('gate-status');
 const progress = document.getElementById('gate-progress');
@@ -36,7 +36,7 @@ function draw() {
   rail.dataset.phase = provisioning.has(state) && rail.dataset.state !== 'ORPHAN' ? 'boot' : '';
   if (state) document.title = 'ComfyUI · ' + statusLabel(state) + ' · my-colab';
   const waiting = connection === 'offline' || connection === 'polling';
-  const endpoint = status?.uncleaned_endpoint || status?.session?.endpoint;
+  const endpoint = uncleanedEndpoints(status).join(' / ');
   const hasOrphans = Boolean(status?.orphans?.length);
   const signature = [state, status?.tunnel_state, driver, waiting, warning, hasOrphans, endpoint].join(':');
   if (signature === linkSignature) return;
@@ -98,6 +98,7 @@ function refreshStatus() {
 const close = connectEvents({
   connection(next) { connection = next; draw(); },
   event(type, payload) {
+    if (['state_changed', 'download_progress', 'error'].includes(type) && payload.slot && payload.slot !== 'image') return;
     if (type === 'snapshot') apply(payload);
     else if (type === 'state_changed') {
       if (status) {
@@ -108,6 +109,8 @@ const close = connectEvents({
       void refreshStatus().catch(() => {});
     } else if (type === 'download_progress' && status && payload.run_id === status.run_id) {
       apply({ ...status, job: payload.job, server_ts: payload.server_ts });
+    } else if (type === 'error' && status && (!payload.run_id || payload.run_id === status.run_id)) {
+      apply({ ...status, error: payload.error, server_ts: payload.server_ts });
     } else if (type === 'orphan_alert' && status) {
       apply({ ...status, ...payload });
     }

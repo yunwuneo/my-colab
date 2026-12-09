@@ -5,22 +5,17 @@ import os
 import sys
 from uuid import UUID
 
-from colab_cli.client import Accelerator, Variant, resolve_assign_shape
 from colab_cli.runtime import ColabRuntime
 from colab_cli.state import SessionState, StateStore
 
-from app.core.config import HIGH_MEM_SUPPORTED
-from app.services.colab_adapter import ColabError, classify, open_client
+from app.services.colab_adapter import ColabError, assign_spec, classify, open_client
 
 
 def assign(request):
     os.environ["COLAB_CLI_ASSIGN_RETRIES"] = "0"
     os.environ["COLAB_CLI_REQUEST_TIMEOUT"] = "45"
     client = open_client(os.environ["GOOGLE_APPLICATION_CREDENTIALS"], request["public_api"])
-    gpu = request["gpu"]
-    accel = Accelerator.NONE if gpu == "CPU" else Accelerator(gpu)
-    variant = Variant.DEFAULT if gpu == "CPU" else Variant.GPU
-    shape = resolve_assign_shape(accel, high_mem=request["high_mem"] and gpu in HIGH_MEM_SUPPORTED)
+    variant, accel, shape = assign_spec(request["gpu"], request["high_mem"])
     try:
         assignment = client.assign(UUID(request["notebook_hash"]), variant=variant, accelerator=accel, shape=shape)
     finally:

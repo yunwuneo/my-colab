@@ -41,3 +41,63 @@
       size_bytes: 4893934904
     - url: https://huggingface.co/black-forest-labs/FLUX.1-dev/resolve/main/ae.safetensors
       path: vae/flux_ae.safetensors
+
+- id: qwen3-8b-abliterated
+  name: Qwen3 8B Abliterated
+  driver: llama_cpp
+  gpu_candidates: [T4, L4, A100, G4, H100]
+  idle_seconds: 480
+  ttl_seconds: 7200
+  llama:
+    ctx_size: 16384
+    reasoning_format: deepseek
+    enable_thinking: true
+  models:
+    - url: https://huggingface.co/mradermacher/Huihui-Qwen3-8B-abliterated-v2-GGUF/resolve/main/Huihui-Qwen3-8B-abliterated-v2.Q4_K_M.gguf
+      path: gguf/Huihui-Qwen3-8B-abliterated-v2.Q4_K_M.gguf
+      size_bytes: 5027780352
+
+- id: qwen3-14b-abliterated
+  name: Qwen3 14B Abliterated
+  driver: llama_cpp
+  gpu_candidates: [T4, L4, A100, G4, H100]
+  idle_seconds: 480
+  ttl_seconds: 7200
+  llama:
+    ctx_size: 16384
+    reasoning_format: deepseek
+    enable_thinking: true
+  models:
+    - url: https://huggingface.co/bartowski/mlabonne_Qwen3-14B-abliterated-GGUF/resolve/main/mlabonne_Qwen3-14B-abliterated-Q4_K_M.gguf
+      path: gguf/mlabonne_Qwen3-14B-abliterated-Q4_K_M.gguf
+      size_bytes: 9001753696
+
+- id: dolphin-mistral-24b-venice
+  name: Dolphin Mistral 24B Venice
+  driver: llama_cpp
+  gpu_candidates: [L4, A100, G4, H100]
+  idle_seconds: 480
+  ttl_seconds: 7200
+  llama:
+    ctx_size: 16384
+    reasoning_format: none
+    enable_thinking: false
+  models:
+    - url: https://huggingface.co/bartowski/cognitivecomputations_Dolphin-Mistral-24B-Venice-Edition-GGUF/resolve/main/cognitivecomputations_Dolphin-Mistral-24B-Venice-Edition-Q4_K_M.gguf
+      path: gguf/cognitivecomputations_Dolphin-Mistral-24B-Venice-Edition-Q4_K_M.gguf
+      size_bytes: 14333909376
+
+- id: qwen3-32b-abliterated
+  name: Qwen3 32B Abliterated
+  driver: llama_cpp
+  gpu_candidates: [L4, A100, G4, H100]
+  idle_seconds: 480
+  ttl_seconds: 7200
+  llama:
+    ctx_size: 8192
+    reasoning_format: deepseek
+    enable_thinking: true
+  models:
+    - url: https://huggingface.co/mradermacher/Qwen3-32B-abliterated-GGUF/resolve/main/Qwen3-32B-abliterated.Q4_K_M.gguf
+      path: gguf/Qwen3-32B-abliterated.Q4_K_M.gguf
+      size_bytes: 19762149728

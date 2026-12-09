@@ -20,19 +20,20 @@ export function downloadRows(downloads = []) {
   });
 }
 
-export function pipelineSteps(state) {
+export function pipelineSteps(state, slot = 'image') {
   const active = STEPS.findIndex(([value]) => value === state);
   return el('ol', { class: 'boot-stepper', 'aria-label': '启动步骤' }, STEPS.map(([key, label], index) =>
     el('li', { 'data-state': key, 'data-done': active > index, 'aria-current': active === index ? 'step' : null },
-      el('span', { class: 'num', 'aria-hidden': 'true' }, active > index ? '✓' : '0' + (index + 1)), label)));
+      el('span', { class: 'num', 'aria-hidden': 'true' }, active > index ? '✓' : '0' + (index + 1)),
+      key === 'STARTING' && slot === 'text' ? '启动 llama.cpp' : label)));
 }
 
-export function bootPipeline(refreshStatus, terminal) {
+export function bootPipeline(refreshStatus, terminal, slot) {
   const stepper = el('div');
   const detail = el('div', { class: 'actions' });
   const downloads = el('div', { class: 'stack' });
-  const cancel = armCancel(refreshStatus);
-  const root = el('div', {}, heading('正在准备运行时', '就绪后可在独立标签页使用 ComfyUI。'),
+  const cancel = armCancel(refreshStatus, '取消启动', slot);
+  const root = el('div', {}, heading('正在准备运行时', slot === 'text' ? '就绪后可进入对话。' : '就绪后可在独立标签页使用 ComfyUI。', null, 'h2'),
     el('div', { class: 'stack' },
       el('section', { class: 'card section-card stack' }, el('div', { class: 'section-heading' }, el('h2', {}, '启动进度'), cancel),
         stepper, detail, downloads),
@@ -47,7 +48,7 @@ export function bootPipeline(refreshStatus, terminal) {
       const state = status.state;
       if (lastStep !== state) {
         lastStep = state;
-        stepper.replaceChildren(pipelineSteps(state));
+        stepper.replaceChildren(pipelineSteps(state, slot));
       }
       const gpu = status.session?.gpu;
       const earlier = requested?.gpu_candidates?.[0];

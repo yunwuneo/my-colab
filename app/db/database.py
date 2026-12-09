@@ -38,8 +38,42 @@ CREATE TABLE IF NOT EXISTS audit_events (
     id INTEGER PRIMARY KEY, created_at REAL NOT NULL, action TEXT NOT NULL,
     subject TEXT, details TEXT NOT NULL
 );
-PRAGMA user_version = 1;
 """
+
+
+SCHEMA_V2 = """
+CREATE INDEX IF NOT EXISTS sessions_slot_created ON sessions(slot, created_at DESC);
+CREATE TABLE IF NOT EXISTS chat_conversations (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, title_locked INTEGER NOT NULL DEFAULT 0,
+    preset_id TEXT, system_prompt TEXT NOT NULL DEFAULT '', sampling_json TEXT NOT NULL DEFAULT '{}',
+    enable_thinking INTEGER, pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
+    message_count INTEGER NOT NULL DEFAULT 0, total_tokens INTEGER NOT NULL DEFAULT 0,
+    last_message_at REAL, created_at REAL NOT NULL, updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_conv_list ON chat_conversations(archived, pinned DESC, updated_at DESC, id);
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL, role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
+    content TEXT NOT NULL DEFAULT '', reasoning_content TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'completed', error_code TEXT,
+    session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    preset_id TEXT, model_alias TEXT, gpu TEXT, prompt_tokens INTEGER, completion_tokens INTEGER,
+    reasoning_tokens INTEGER, total_tokens INTEGER, prompt_ms REAL, predicted_ms REAL,
+    prompt_per_second REAL, tokens_per_second REAL, finish_reason TEXT, sampling_json TEXT,
+    created_at REAL NOT NULL, completed_at REAL,
+    UNIQUE(conversation_id, seq)
+);
+CREATE INDEX IF NOT EXISTS chat_msg_conv_seq ON chat_messages(conversation_id, seq);
+CREATE INDEX IF NOT EXISTS chat_msg_streaming ON chat_messages(conversation_id) WHERE status = 'streaming';
+"""
+
+
+def _apply_schema(db, schema):
+    # executescript may commit before executing DDL, so execute each statement in the current transaction.
+    for statement in schema.split(";"):
+        if statement.strip():
+            db.execute(statement)
 
 
 class Database:
@@ -53,7 +87,21 @@ class Database:
             os.close(fd)
         with self.connection() as db:
             db.execute("PRAGMA journal_mode=WAL")
-            db.executescript(SCHEMA)
+            db.execute("BEGIN IMMEDIATE")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version > 2:
+                raise RuntimeError("unsupported_db_schema_version")
+            if version == 0:
+                _apply_schema(db, SCHEMA)
+                db.execute("PRAGMA user_version = 1")
+            if version <= 1:
+                columns = {row["name"] for row in db.execute("PRAGMA table_info(sessions)")}
+                if "slot" not in columns:
+                    db.execute("ALTER TABLE sessions ADD COLUMN slot TEXT NOT NULL DEFAULT 'image' "
+                               "CHECK (slot IN ('image', 'text'))")
+                db.execute("UPDATE sessions SET slot = 'text' WHERE driver = 'llama_cpp'")
+                _apply_schema(db, SCHEMA_V2)
+                db.execute("PRAGMA user_version = 2")
 
     @contextmanager
     def connection(self):

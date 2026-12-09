@@ -1,5 +1,7 @@
 from fastapi import APIRouter, Request
 
+from app.models.schemas import SlotName
+
 router = APIRouter(prefix="/_colab/api/orphans")
 
 
@@ -15,8 +17,8 @@ async def probe(endpoint: str, request: Request):
 
 
 @router.post("/{endpoint}/adopt", status_code=202)
-async def adopt(endpoint: str, request: Request):
-    return await request.app.state.manager.adopt(endpoint)
+async def adopt(endpoint: str, request: Request, slot: SlotName | None = None):
+    return await request.app.state.manager.adopt(endpoint, slot=slot)
 
 
 @router.post("/{endpoint}/destroy")

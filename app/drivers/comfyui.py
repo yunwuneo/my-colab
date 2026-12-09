@@ -4,8 +4,12 @@ from .base import WorkloadDriver
 class ComfyUIDriver(WorkloadDriver):
     id = "comfyui"
     runner = "comfyui"
+    slot = "image"
+    health_path = "/system_stats"
+    log_stream = "comfyui"
     remote_service_port = 8188
     proxy_enabled = True
+    supports_model_downloads = True
     queue_path = "/queue"
 
     def manifest(self, preset, gpu):

@@ -1,6 +1,7 @@
 """Authentication, request isolation, and input validation through public entry points."""
 
 import logging
+import re
 import shutil
 import subprocess
 import sys
@@ -74,6 +75,9 @@ async def test_anonymous_html_redirects_to_login(client, path):
     ("GET", f"{API}/status"), ("GET", f"{API}/outputs"), ("GET", f"{API}/events"),
     ("POST", "/prompt"), ("GET", "/_colab/js/main.js"), ("GET", LOGIN),
     ("HEAD", "/_colab/healthz"), ("GET", "/_colab/api/unknown"),
+    ("GET", f"{API}/chat/status"), ("GET", f"{API}/chat/conversations"),
+    ("POST", f"{API}/chat/conversations"), ("GET", "/_colab/css/chat.css"),
+    ("POST", f"{API}/slots/text/start"), ("POST", f"{API}/slots/image/stop"),
 ])
 async def test_anonymous_requests_are_denied(client, method, path):
     response = await client.request(method, path)
@@ -225,7 +229,8 @@ async def test_global_login_limit_spans_trusted_proxy_clients(client):
     assert int(response.headers["Retry-After"]) > 0
 
 
-@pytest.mark.parametrize("path", [f"{API}/session/start", "/prompt"])
+@pytest.mark.parametrize("path", [f"{API}/session/start", "/prompt", f"{API}/slots/text/start",
+                                  f"{API}/chat/conversations"])
 async def test_mutations_reject_cross_origin(logged_in, path):
     response = await logged_in.post(path, json={}, headers={"Origin": "https://example.invalid"})
     assert response.status_code == 403
@@ -242,9 +247,11 @@ async def test_websocket_rejects_cross_origin(application, logged_in, app_server
     assert denied.value.response.status_code == 403
 
 
-async def test_control_mutation_requires_csrf_header(logged_in):
+@pytest.mark.parametrize("path", ["session/start", "slots/text/start", "chat/conversations",
+                                  "chat/conversations/offline-id/stop"])
+async def test_control_mutation_requires_csrf_header(logged_in, path):
     del logged_in.headers["X-Requested-With"]
-    response = await logged_in.post(f"{API}/session/start", json={"preset_id": "pure-comfyui"})
+    response = await logged_in.post(f"{API}/{path}", json={})
     assert response.status_code == 403
     assert response.json()["error"] == "csrf_header_required"
 
@@ -272,7 +279,8 @@ class CSPHTMLParser(HTMLParser):
 
 
 async def test_control_headers_and_html_are_csp_safe(logged_in):
-    for path in ("/_colab/", "/_colab/login", "/_colab/js/login.js", f"{API}/status", "/"):
+    for path in ("/_colab/", "/_colab/login", "/_colab/js/login.js", "/_colab/css/chat.css",
+                 "/_colab/js/utils/markdown.js", f"{API}/status", f"{API}/chat/status", "/"):
         response = await logged_in.get(path, headers={"Accept": "text/html"})
         assert response.status_code == 200
         assert response.headers["Cache-Control"] == "no-store"
@@ -286,6 +294,9 @@ async def test_control_headers_and_html_are_csp_safe(logged_in):
         assert "'unsafe-inline'" not in csp
         if "text/html" in response.headers["Content-Type"]:
             CSPHTMLParser().feed(response.text)
+        if path == "/_colab/":
+            assert 'href="/_colab/css/chat.css"' in response.text
+            assert 'href="#chat"' in response.text
 
 
 def test_built_in_presets_are_valid(settings):
@@ -350,3 +361,27 @@ async def test_proxy_isolates_auth_cookie_from_loopback_upstream(logged_in, mana
         assert response.json() == {"cookies": {"upstream_pref": "dark"}}
         assert "Set-Cookie" not in response.headers
         assert logged_in.cookies[SESSION_COOKIE] == original
+
+
+def test_static_frontend_assets_avoid_inline_styles_html_and_event_handlers():
+    attribute = r"(?:style|on(?!ce\b)[a-z]+)"
+    unsafe_property = rf"(?:{attribute}|innerHTML|outerHTML|insertAdjacentHTML)"
+    inline_js = re.compile(
+        rf"""\.\s*{unsafe_property}\b|\[\s*['"]{unsafe_property}['"]\s*\]"""
+        r"""|\bsetAttribute\s*\(\s*['"](?i:style|on[a-z]+)['"]"""
+        rf"""|(?:^|[{{,])\s*['"]?{attribute}['"]?\s*:""",
+        re.MULTILINE,
+    )
+    inline_markup = re.compile(r"<(?:style\b|[a-z][^<>]+\s(?:style|on[a-z]+)\s*=)", re.IGNORECASE)
+    for asset in sorted((ROOT / "app/static").rglob("*")):
+        if asset.suffix not in {".html", ".js", ".css"}:
+            continue
+        source = asset.read_text(encoding="utf-8")
+        if asset.suffix == ".html":
+            CSPHTMLParser().feed(source)
+        else:
+            match = inline_markup.search(source)
+            assert match is None, f"{asset.relative_to(ROOT)} embeds inline markup: {match.group()}"
+        if asset.suffix == ".js":
+            match = inline_js.search(source)
+            assert match is None, f"{asset.relative_to(ROOT)} uses prohibited DOM mutation: {match.group()}"

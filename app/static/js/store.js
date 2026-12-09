@@ -1,4 +1,5 @@
 const subscribers = new Set();
+export const SLOT_NAMES = ['image', 'text'];
 
 function freeze(value) {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
@@ -9,11 +10,14 @@ function freeze(value) {
 }
 
 let snapshot = freeze({
-  status: null, statusReceivedAt: null, metrics: null, connection: 'connecting', disconnectedAt: null,
-  latest: [], presets: null, error: null,
+  status: null, statusReceivedAt: null, metrics: null, slots: {},
+  connection: 'connecting', disconnectedAt: null, latest: [], presets: null, error: null,
 });
 
 export function current() { return snapshot; }
+export function getSlot(slot = 'image') {
+  return snapshot.slots[slot] ?? { status: null, metrics: null, statusReceivedAt: null };
+}
 
 export function subscribe(listener) {
   subscribers.add(listener);
@@ -26,57 +30,119 @@ export function update(patch, event = 'update') {
   for (const listener of subscribers) listener(snapshot, event, previous);
 }
 
+function publish(status, slots, event) {
+  const image = slots.image;
+  update({ status, slots, statusReceivedAt: image.statusReceivedAt, metrics: image.metrics, error: status.error }, event);
+}
+
 export function setStatus(status) {
-  const sameRun = snapshot.status?.run_id === status.run_id;
   const now = performance.now();
-  let metrics = sameRun ? snapshot.metrics : null;
-  if (Object.hasOwn(status, 'metrics')) {
-    const sample = status.metrics;
-    const age = Number.isFinite(sample?.server_ts) ? Math.max(0, status.server_ts - sample.server_ts) : 0;
-    if (!sample) metrics = null;
-    else if (!metrics || sample.server_ts >= metrics.server_ts || !Number.isFinite(sample.server_ts)) {
-      metrics = { ...sample, receivedAt: now - age * 1000 };
+  const slots = {};
+  for (const name of SLOT_NAMES) {
+    const payload = status.slots?.[name] ?? (name === 'image' ? status : null);
+    if (!payload) continue;
+    const previous = getSlot(name);
+    const server_ts = payload.server_ts ?? status.server_ts;
+    const next = status.slots ? { ...payload, server_ts } : payload;
+    if (server_ts < previous.status?.server_ts) {
+      slots[name] = previous;
+      continue;
+    }
+    let metrics = previous.status?.run_id === next.run_id ? previous.metrics : null;
+    if (Object.hasOwn(next, 'metrics')) {
+      const sample = next.metrics;
+      const age = Number.isFinite(sample?.server_ts) && Number.isFinite(server_ts) ?
+        Math.max(0, server_ts - sample.server_ts) : 0;
+      if (!sample) metrics = null;
+      else if (!metrics || sample.server_ts >= metrics.server_ts || !Number.isFinite(sample.server_ts)) {
+        metrics = { ...sample, receivedAt: now - age * 1000 };
+      }
+    }
+    slots[name] = { status: next, statusReceivedAt: now, metrics };
+  }
+  if (status.slots) {
+    const { slot, driver, default_preset_id, server_ts, billing_warning, ...legacy } = slots.image.status;
+    status = { ...status, ...legacy, slots: Object.fromEntries(
+      Object.entries(slots).map(([name, entry]) => [name, entry.status])) };
+  }
+  publish(status, slots, 'status');
+}
+
+function patchSlot(name, data, event, reset = false, sample) {
+  const previous = getSlot(name);
+  const now = performance.now();
+  const status = {
+    ...(previous.status ?? { slot: name }),
+    ...(reset ? { session: null, job: null, watchdog: null, metrics: null,
+      model_downloads: [], downloads_supported: null, vm_disk: null } : {}),
+    ...data,
+  };
+  const metrics = sample ? { ...sample, receivedAt: now } : reset ? null : previous.metrics;
+  const statusReceivedAt = sample ? previous.statusReceivedAt : now;
+  const slots = { ...snapshot.slots, [name]: { status, metrics, statusReceivedAt } };
+  const aggregate = { ...snapshot.status };
+  if (name === 'image') Object.assign(aggregate, data);
+  else if (event === 'state_changed' && data.billing_warning !== undefined) aggregate.billing_warning = data.billing_warning;
+  if (reset && name === 'image') {
+    for (const key of ['session', 'job', 'watchdog', 'metrics', 'model_downloads', 'downloads_supported', 'vm_disk']) {
+      aggregate[key] = status[key];
     }
   }
-  update({ status, statusReceivedAt: now, metrics, error: status.error }, 'status');
+  if (aggregate.slots || name === 'text') {
+    aggregate.slots = { ...aggregate.slots, [name]: status };
+  }
+  publish(aggregate, slots, event);
+}
+
+export function patchSlotStatus(slot, data) {
+  patchSlot(slot, data, 'status', true);
 }
 
 export function receiveEvent(name, data) {
-  const status = snapshot.status;
-  if (name === 'snapshot') {
-    setStatus(data);
-    return;
-  }
+  if (name === 'snapshot') return setStatus(data);
   if (name === 'artifact_created' && data.artifact) {
     update({ latest: [data.artifact, ...snapshot.latest.filter(item => item.id !== data.artifact.id)].slice(0, 6) }, name);
     return;
   }
-  if (!status) return;
-  if (name !== 'metrics' && data.server_ts < status.server_ts) return;
+  if (!snapshot.status) return;
+  if (name === 'metrics' && data.ccu) {
+    if (!(data.ccu.server_ts < snapshot.status.ccu?.server_ts)) {
+      update({ status: { ...snapshot.status, ccu: data.ccu } }, name);
+    }
+    return;
+  }
+  if (name === 'orphan_alert') {
+    if (data.server_ts < snapshot.status.server_ts) return;
+    const { slot, ...account } = data;
+    const aggregate = { ...snapshot.status, ...account };
+    const slots = { ...snapshot.slots };
+    if (!aggregate.slots) slots.image = { ...slots.image, status: aggregate, statusReceivedAt: performance.now() };
+    publish(aggregate, slots, name);
+    return;
+  }
+  const slot = data.slot ?? 'image';
+  if (!SLOT_NAMES.includes(slot)) return;
+  const { status, metrics } = getSlot(slot);
+  if (!status || (name !== 'metrics' && data.server_ts < status.server_ts)) return;
+  const { slot: ignored, billing_warning, ...fields } = data;
   if (name === 'state_changed') {
-    const sameRun = !Object.hasOwn(data, 'run_id') || status.run_id === data.run_id;
-    const base = sameRun ? status : { ...status, session: null, job: null, watchdog: null, metrics: null };
-    update({
-      status: { ...base, ...data },
-      statusReceivedAt: performance.now(),
-      metrics: sameRun ? snapshot.metrics : null,
-      error: Object.hasOwn(data, 'error') ? data.error : snapshot.error,
-    }, name);
+    const reset = Object.hasOwn(data, 'run_id') && status.run_id !== data.run_id;
+    if (billing_warning !== undefined) fields.billing_warning = billing_warning;
+    patchSlot(slot, fields, name, reset);
     return;
   }
   if (data.run_id && data.run_id !== status.run_id) return;
-  if (name === 'metrics') {
-    if (data.ccu) update({ status: { ...status, ccu: data.ccu } }, name);
-    else if (!(data.server_ts < snapshot.metrics?.server_ts)) {
-      update({ status: { ...status, watchdog: data.watchdog }, metrics: { ...data, receivedAt: performance.now() } }, name);
-    }
+  if (name === 'metrics' && !(data.server_ts < metrics?.server_ts)) {
+    patchSlot(slot, { watchdog: data.watchdog, metrics: data }, name, false, data);
   } else if (name === 'download_progress') {
-    update({ status: { ...status, job: data.job, server_ts: data.server_ts }, statusReceivedAt: performance.now() }, name);
-  } else if (name === 'orphan_alert') {
-    update({ status: { ...status, ...data }, statusReceivedAt: performance.now() }, name);
+    patchSlot(slot, { job: data.job, server_ts: data.server_ts ?? status.server_ts }, name);
+  } else if (name === 'model_downloads' && data.run_id === status.run_id) {
+    patchSlot(slot, {
+      model_downloads: data.items, downloads_supported: data.supported, vm_disk: data.vm_disk,
+      server_ts: data.server_ts ?? status.server_ts,
+    }, name);
   } else if (name === 'error' && data.error) {
-    update({ status: { ...status, error: data.error, server_ts: data.server_ts },
-      statusReceivedAt: performance.now(), error: data.error }, name);
+    patchSlot(slot, { error: data.error, server_ts: data.server_ts ?? status.server_ts }, name);
   }
 }
 
@@ -86,22 +152,30 @@ export function setConnection(connection) {
   update({ connection, disconnectedAt }, 'connection');
 }
 
-export function isStale(at = performance.now()) {
-  return snapshot.disconnectedAt !== null && at - Math.max(snapshot.disconnectedAt, snapshot.statusReceivedAt) > 10000;
+function slotClock(slot) {
+  return Math.max(snapshot.disconnectedAt, getSlot(slot).statusReceivedAt);
 }
 
-export function telemetryTime(at = performance.now()) {
-  return isStale(at) ? Math.max(snapshot.disconnectedAt, snapshot.statusReceivedAt) + 10000 : at;
+export function isStale(slot = 'image', at = performance.now()) {
+  if (typeof slot === 'number') return isStale('image', slot);
+  return snapshot.disconnectedAt !== null && at - slotClock(slot) > 10000;
 }
 
-export function idleRemaining() {
-  const { status, metrics } = snapshot;
+export function telemetryTime(slot = 'image', at = performance.now()) {
+  if (typeof slot === 'number') return telemetryTime('image', slot);
+  return isStale(slot, at) ? slotClock(slot) + 10000 : at;
+}
+
+export function idleRemaining(slot = 'image') {
+  const { status, metrics } = getSlot(slot);
   if (!Number.isFinite(metrics?.idle_remaining_seconds)) return null;
   if (status?.state === 'BUSY') return metrics.idle_remaining_seconds;
-  return Math.max(0, metrics.idle_remaining_seconds - Math.max(0, telemetryTime() - metrics.receivedAt) / 1000);
+  return Math.max(0, metrics.idle_remaining_seconds - Math.max(0, telemetryTime(slot) - metrics.receivedAt) / 1000);
 }
 
-export function serverTime(at = performance.now()) {
-  if (!Number.isFinite(snapshot.status?.server_ts)) return null;
-  return snapshot.status.server_ts + Math.max(0, at - snapshot.statusReceivedAt) / 1000;
+export function serverTime(slot = 'image', at = performance.now()) {
+  if (typeof slot === 'number') return serverTime('image', slot);
+  const entry = getSlot(slot);
+  if (!Number.isFinite(entry.status?.server_ts)) return null;
+  return entry.status.server_ts + Math.max(0, at - entry.statusReceivedAt) / 1000;
 }

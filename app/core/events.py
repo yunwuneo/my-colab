@@ -22,7 +22,7 @@ class EventBus:
 
     @asynccontextmanager
     async def subscribe(self):
-        queue = asyncio.Queue(maxsize=200)
+        queue = asyncio.Queue(maxsize=400)
         self.subscribers.add(queue)
         try:
             yield queue

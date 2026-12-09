@@ -52,3 +52,24 @@
 @media (pointer: coarse), (max-width: 768px) {
   .telemetry .btn, .orphan-banner .btn { min-height: 44px; }
 }
+.telemetry-slots, .telemetry-meta { display: flex; align-items: center; gap: 6px; }
+.slot-capsule-wrap { position: relative; }
+.btn.slot-capsule {
+  gap: 7px; padding-inline: 9px; border-radius: 999px; background: var(--bg-sidebar);
+  min-height: 32px; white-space: nowrap; font-size: 12px;
+}
+.slot-capsule b { color: var(--slot-accent); }
+.slot-capsule[aria-expanded="true"] { border-color: var(--slot-accent); }
+.slot-capsule .slot-dot, .nav-live-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--state, var(--slot-accent)); }
+.subnav a[href="#chat"][aria-current="page"] { border-color: var(--accent-text); }
+body[data-view="chat"] { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+body[data-view="chat"] .sticky-shell { position: static; flex: none; }
+body[data-view="chat"] .view-shell { flex: 1 1 0; min-height: 0; overflow: hidden; padding: 0; width: min(100%, var(--chat-shell-width)); }
+@media (max-width: 768px) {
+  .subnav-inner { gap: 6px; overflow: visible; }
+  .subnav a { justify-content: center; flex: 1; padding-inline: 0; gap: 4px; }
+  .subnav svg { width: 14px; height: 14px; }
+  .slot-capsule-wrap { position: static; }
+  .slot-capsule .capsule-state, .telemetry-meta .cu-rate { display: none; }
+  .telemetry .slot-capsule { min-height: 36px; }
+}

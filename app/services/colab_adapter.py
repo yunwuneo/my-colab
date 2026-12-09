@@ -8,11 +8,16 @@ import os
 import re
 import signal
 import sys
+import threading
 from datetime import datetime, timezone
 from urllib.parse import urljoin
+from uuid import UUID
 
 import requests
-from colab_cli.client import Client, ColabRequestError, Prod, TooManyAssignmentsError
+from colab_cli.client import (
+    Accelerator, Assignment, Client, ColabRequestError, Prod, TooManyAssignmentsError, Variant,
+    resolve_assign_shape,
+)
 from colab_cli.consumption import CcuInfo
 from colab_cli.state import SessionState, StateStore
 from google.auth.exceptions import RefreshError
@@ -20,10 +25,17 @@ from google.auth.transport.requests import AuthorizedSession
 from google.oauth2.credentials import Credentials
 from pydantic import Field
 
-from app.core.config import private_dir
+from app.core.config import HIGH_MEM_SUPPORTED, private_dir
 from app.core.logging import redact
 
 ENDPOINT = re.compile(r"[A-Za-z0-9_~.=-]{1,256}\Z")
+
+
+def assign_spec(gpu, high_mem):
+    accel = Accelerator.NONE if gpu == "CPU" else Accelerator(gpu)
+    variant = Variant.DEFAULT if gpu == "CPU" else Variant.GPU
+    shape = resolve_assign_shape(accel, high_mem=high_mem and gpu in HIGH_MEM_SUPPORTED)
+    return variant, accel, shape
 
 
 class ExtendedCcuInfo(CcuInfo):
@@ -100,7 +112,8 @@ class ColabAdapter:
         self._client = None
         self._fingerprint = None
         self._client_lock = asyncio.Lock()
-        self._exec_lock = asyncio.Lock()
+        self._exec_locks: dict[str, asyncio.Lock] = {}
+        self._store_lock = threading.Lock()
         self._ssh_lock = asyncio.Lock()
 
     async def reload(self):
@@ -140,6 +153,18 @@ class ColabAdapter:
         redact.register(*(item.runtime_proxy_info.token for item in assignments))
         return assignments
 
+    async def lookup_assignment(self, gpu, high_mem, notebook_hash):
+        """Read-only GET /tun/m/assign?nbh=... check for an assignment bound to notebook_hash."""
+        variant, accel, shape = assign_spec(gpu, high_mem)
+        nbh = notebook_hash if isinstance(notebook_hash, UUID) else UUID(str(notebook_hash))
+        result = await self._call(
+            lambda client: client._get_assignment(nbh, variant=variant, accelerator=accel, shape=shape)
+        )
+        if isinstance(result, Assignment):
+            redact.register(result.runtime_proxy_info.token)
+            return result
+        return None
+
     async def ccu_info(self):
         info = await self._call(lambda c: c._issue_request(
             urljoin(c.colab_domain, "/tun/m/ccu-info"), schema=ExtendedCcuInfo,
@@ -178,10 +203,15 @@ class ColabAdapter:
             raise last
         self.forget_assignment(endpoint)
 
+    def store_get(self, name):
+        with self._store_lock:
+            return self.store.get(name)
+
     def forget_assignment(self, endpoint):
-        for name, state in self.store.list().items():
-            if state.endpoint == endpoint:
-                self.store.remove(name)
+        with self._store_lock:
+            for name, state in self.store.list().items():
+                if state.endpoint == endpoint:
+                    self.store.remove(name)
 
     def environment(self):
         env = {key: value for key, value in os.environ.items()
@@ -223,11 +253,38 @@ class ColabAdapter:
         }, 100)
         state = SessionState.model_validate(data)
         redact.register(state.token)
-        self.store.add(state)
+        with self._store_lock:
+            if self.store.get(name) is not None:
+                raise ColabError("session_name_exists", 409)
+            self.store.add(state)
         return state
 
     def attach(self, name, assignment):
+        with self._store_lock:
+            return self._attach(name, assignment)
+
+    def attach_assignment(self, name, gpu, high_mem, assignment):
+        variant, accel, shape = assign_spec(gpu, high_mem)
+        info = assignment.runtime_proxy_info
+        with self._store_lock:
+            existing = self.store.get(name)
+            if existing is not None and existing.endpoint != assignment.endpoint:
+                raise ColabError("session_name_exists", 409)
+            state = SessionState(
+                name=name, endpoint=assignment.endpoint, token=info.token, url=info.url,
+                token_expires_at=info.expires_at(), variant=variant.name, accelerator=accel.value,
+                machine_shape=shape.name,
+                kernel_id=existing.kernel_id if existing and existing.endpoint == assignment.endpoint else None,
+                session_id=existing.session_id if existing and existing.endpoint == assignment.endpoint else None,
+            )
+            redact.register(state.token)
+            self.store.add(state)
+            return state
+
+    def _attach(self, name, assignment):
         existing = self.store.get(name)
+        if existing is not None and existing.endpoint != assignment.endpoint:
+            raise ColabError("session_name_exists", 409)
         info = assignment.runtime_proxy_info
         variant = assignment.variant.name
         state = SessionState(
@@ -242,8 +299,8 @@ class ColabAdapter:
         return state
 
     async def short_exec(self, state, code, *, timeout=25, stdin=None, record=True):
-        async with self._exec_lock:
-            current = self.store.get(state.name)
+        async with self._exec_locks.setdefault(state.endpoint, asyncio.Lock()):
+            current = self.store_get(state.name)
             state = current if current and current.endpoint == state.endpoint else state
             if state.token_expires_at and (state.token_expires_at - datetime.now(timezone.utc)).total_seconds() < 60:
                 assignment = next((item for item in await self.list_assignments() if item.endpoint == state.endpoint), None)
@@ -258,9 +315,10 @@ class ColabAdapter:
                 "session": state.model_dump(mode="json"), "code": code, "timeout": timeout, "stdin": stdin,
             }, timeout)
             if record:
-                latest = self.store.get(state.name)
-                if latest and latest.endpoint == state.endpoint:
-                    self.store.add(latest.model_copy(update={key: result[key] for key in ("kernel_id", "session_id")}))
+                with self._store_lock:
+                    latest = self.store.get(state.name)
+                    if latest and latest.endpoint == state.endpoint:
+                        self.store.add(latest.model_copy(update={key: result[key] for key in ("kernel_id", "session_id")}))
             return result["stdout"]
 
     async def upload_files(self, state, files, agent_token):

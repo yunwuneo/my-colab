@@ -335,7 +335,7 @@ class OutputSyncer:
                 }
                 saved = self.repo.add_artifact(row)
                 if saved:
-                    self.events.publish("artifact_created", {"artifact": public_artifact(row)})
+                    self.events.publish("artifact_created", {"slot": "image", "artifact": public_artifact(row)})
         except (httpx.HTTPError, OSError, ValueError, RecursionError):
             logger.warning("Could not sync ComfyUI output")
         finally:

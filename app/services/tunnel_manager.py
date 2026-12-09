@@ -24,10 +24,11 @@ def free_ports(count):
 
 
 class TunnelManager:
-    def __init__(self, settings, adapter, events):
+    def __init__(self, settings, adapter, events, slot: str = "image"):
         self.settings = settings
         self.adapter = adapter
         self.events = events
+        self.slot = slot
         self.state = TunnelState.DISCONNECTED
         self.service_port = self.agent_port = None
         self.task = None
@@ -39,7 +40,7 @@ class TunnelManager:
     def set_state(self, state):
         if self.state != state:
             self.state = state
-            self.events.publish("state_changed", {"tunnel_state": state})
+            self.events.publish("state_changed", {"slot": self.slot, "tunnel_state": state})
 
     def _command(self, session, remote, force):
         proxy = [
@@ -93,7 +94,7 @@ class TunnelManager:
         while True:
             self.ready.clear()
             self.set_state(TunnelState.RECONNECTING if initially_connected else TunnelState.CONNECTING)
-            entry = self.adapter.store.get(session.name)
+            entry = self.adapter.store_get(session.name)
             if entry is None or entry.endpoint != session.endpoint:
                 self.last_error = "ssh_session_missing"
                 self.set_state(TunnelState.DISCONNECTED)

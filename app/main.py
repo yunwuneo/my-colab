@@ -1,5 +1,5 @@
-"""Phase 1 FastAPI entry point."""
-from contextlib import asynccontextmanager
+"""FastAPI control-plane entry point."""
+from contextlib import AsyncExitStack, asynccontextmanager
 import sys
 
 from fastapi import FastAPI, Request, WebSocket
@@ -9,7 +9,7 @@ from starlette.exceptions import HTTPException
 from starlette.staticfiles import StaticFiles
 
 from app.api import (
-    routes_auth, routes_control, routes_oauth, routes_orphans,
+    routes_auth, routes_chat, routes_control, routes_oauth, routes_orphans,
     routes_outputs, routes_presets, routes_proxy,
 )
 from app.core.config import ConfigError, Settings
@@ -18,6 +18,7 @@ from app.core.logging import configure_logging, redact
 from app.db.database import Database
 from app.db.repositories import Repositories
 from app.middleware.auth_asgi import AuthMiddleware
+from app.services.chat_service import ChatService
 from app.services.colab_adapter import ColabAdapter, ColabError
 from app.services.colab_oauth import ColabOAuth
 from app.services.output_syncer import OutputSyncer
@@ -54,18 +55,20 @@ def create_app(settings: Settings | None = None):
         state.adapter, state.syncer, state.manager = adapter, syncer, manager
         state.proxy = ProxyService(settings, manager)
         state.oauth = ColabOAuth(settings, adapter)
-        watchdog = WatchdogController(manager, state.logs)
-        try:
+        state.chat = chat = ChatService(settings, repo, presets, manager)
+        manager.slots["text"].pre_cleanup_hook = chat.abort_active
+        watchdog = WatchdogController(manager, state.logs, chat_service=chat)
+        async with AsyncExitStack() as cleanup:
+            cleanup.push_async_callback(adapter.reload)
+            cleanup.push_async_callback(state.proxy.close)
+            cleanup.push_async_callback(manager.shutdown)
+            cleanup.push_async_callback(watchdog.close)
+            cleanup.push_async_callback(chat.close)
+            cleanup.push_async_callback(chat.abort_active, reason="server_shutdown", timeout=3.0)
+            await chat.startup()
             await manager.startup()
             watchdog.start()
             yield
-        finally:
-            await watchdog.close()
-            try:
-                await manager.shutdown()
-            finally:
-                await state.proxy.close()
-                await adapter.reload()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     app.state.settings, app.state.repo, app.state.presets = settings, repo, presets
@@ -86,7 +89,7 @@ def create_app(settings: Settings | None = None):
         status = exc.status if exc.status in {400, 404, 409, 412, 429, 503, 504} else 502
         return JSONResponse({"error": exc.code, "upstream_status": exc.status}, status)
 
-    for module in (routes_auth, routes_control, routes_orphans, routes_presets, routes_outputs, routes_oauth):
+    for module in (routes_auth, routes_control, routes_orphans, routes_presets, routes_outputs, routes_oauth, routes_chat):
         app.include_router(module.router)
 
     @app.get("/_colab")

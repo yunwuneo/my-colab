@@ -91,7 +91,8 @@ export function systemView(refreshStatus) {
       const system = status?.system;
       proxyDetails.replaceChildren(detailList([
         ['控制面地址', el('span', { class: 'num' }, location.host)],
-        ['SSH 隧道', tunnelLabel[status?.tunnel_state] ?? '—'],
+        ['生图隧道', tunnelLabel[status?.slots?.image?.tunnel_state ?? status?.tunnel_state] ?? '—'],
+        ['文本隧道', tunnelLabel[status?.slots?.text?.tunnel_state] ?? '—'],
         ['遥测连接', { live: '实时 SSE', polling: '状态轮询', offline: '重连中', connecting: '连接中' }[connection]],
         ['服务重启自动接管', system ? system.auto_adopt ? '开启' : '关闭' : '—'],
         ['服务退出停止实例', system ? system.stop_on_shutdown ? '开启' : '关闭' : '—'],
@@ -99,7 +100,7 @@ export function systemView(refreshStatus) {
       diskDetails.replaceChildren(detailList([
         ['输出盘已用', el('span', { class: 'num' }, gib(status?.disk?.used_bytes))],
         ['输出盘可用 / 总量', el('span', { class: 'num' }, gib(status?.disk?.free_bytes) + ' / ' + gib(status?.disk?.total_bytes))],
-        ['版本', 'my-colab · Phase 1'],
+        ['版本', 'my-colab · Phase 2'],
       ]));
     },
     dispose() { controller.abort(); },

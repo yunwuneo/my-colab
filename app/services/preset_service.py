@@ -4,6 +4,7 @@ from fastapi import HTTPException
 from pydantic import TypeAdapter
 
 from app.core.config import private_write
+from app.drivers.registry import DRIVER_SLOT
 from app.models.presets import Preset
 
 LIST = TypeAdapter(list[Preset])
@@ -35,12 +36,17 @@ class PresetService:
     def describe(self, preset):
         return {
             **preset.model_dump(mode="json"),
+            "slot": DRIVER_SLOT[preset.driver],
             "builtin": preset.id in self.builtins,
             "tokens_configured": {name: bool(self.tokens.get(name)) for name in preset.requires_tokens},
         }
 
-    def list(self):
-        return [self.describe(preset) for preset in (*self.builtins.values(), *self.custom.values())]
+    def list(self, *, driver=None, slot=None):
+        return [
+            self.describe(preset)
+            for preset in (*self.builtins.values(), *self.custom.values())
+            if (driver is None or preset.driver == driver) and (slot is None or DRIVER_SLOT[preset.driver] == slot)
+        ]
 
     def set_custom(self, preset_id, preset=None, *, create=False):
         if preset_id in self.builtins:

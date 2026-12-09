@@ -1,7 +1,7 @@
 import { api } from './api.js';
 
 const DELAYS = [1000, 2000, 4000, 8000, 15000];
-const EVENTS = ['snapshot', 'state_changed', 'log_chunk', 'download_progress', 'metrics', 'artifact_created', 'orphan_alert', 'error', 'ping'];
+const EVENTS = ['snapshot', 'state_changed', 'log_chunk', 'download_progress', 'model_downloads', 'metrics', 'artifact_created', 'orphan_alert', 'error', 'ping'];
 
 export function connectEvents({ event, connection, poll }) {
   let source;

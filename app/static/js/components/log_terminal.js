@@ -1,8 +1,7 @@
-import { api } from '../api.js';
+import { fetchLogs } from '../api.js';
 import { button, el, selectControl } from '../utils/format.js';
 import { toast } from './toast.js';
 
-const STREAMS = [['bootstrap', '初始化'], ['comfyui', 'ComfyUI'], ['watchdog', '看门狗'], ['control', '控制面']];
 const CAPACITY = 3000;
 
 function buffer() {
@@ -62,8 +61,10 @@ function lines(data) {
   return ordered;
 }
 
-export function logTerminal() {
-  const streams = new Map(STREAMS.map(([name]) => [name, buffer()]));
+export function logTerminal(slot = 'image') {
+  const definitions = [['bootstrap', '初始化'], slot === 'text' ? ['llama', 'llama.cpp'] : ['comfyui', 'ComfyUI'],
+    ['watchdog', '看门狗'], ['control', '控制面']];
+  const streams = new Map(definitions.map(([name]) => [name, buffer()]));
   let active = 'bootstrap';
   let runID;
   let scheduled = false;
@@ -71,7 +72,7 @@ export function logTerminal() {
   const output = el('div', { class: 'terminal num', role: 'region', 'aria-label': '日志输出', tabindex: '0' });
   const text = el('pre', {}, '正在等待日志…');
   output.append(text);
-  const stream = selectControl(STREAMS, '日志流', active);
+  const stream = selectControl(definitions, '日志流', active);
   const severity = selectControl([['', '全部级别'], ['info', '信息'], ['warn', '警告'], ['error', '错误']], '日志级别');
   const search = el('input', { type: 'search', placeholder: '过滤日志', 'aria-label': '日志关键词' });
   const follow = el('input', { type: 'checkbox', checked: true });
@@ -119,7 +120,7 @@ export function logTerminal() {
       let pages = 0;
       let chunk;
       do {
-        chunk = await api('/logs?' + new URLSearchParams({ stream: name, offset: data.offset, limit: 32768 }));
+        chunk = await fetchLogs(name, data.offset, 32768, slot);
         if (started !== generation && name !== 'control') return;
         append(data, chunk, true);
       } while (!chunk.eof && ++pages < 12);

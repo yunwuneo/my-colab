@@ -101,3 +101,23 @@ body:has(dialog[open]) { overflow: hidden; }
   .check-row { align-items: center; }
   .check-row input { margin: 0; }
 }
+.btn-text { background: var(--accent-text); color: var(--accent-text-ink); border-color: transparent; font-weight: 650; }
+.btn-text:hover:not(:disabled) { background: var(--accent-text-hover); }
+.power-rail-dual { display: flex; gap: 3px; background: var(--bg-canvas); }
+.power-rail-dual .power-rail-seg { flex: 1; background: var(--state); }
+.power-rail-dual .power-rail-seg[data-state="READY"] { background: var(--slot-accent); }
+.power-rail-dual .power-rail-seg[data-phase="boot"] { animation: rail-breathe 1.6s ease-in-out infinite; }
+.power-rail-dual .power-rail-seg[data-urgency="soon"] { background: var(--stopping); }
+.power-rail-dual .power-rail-seg[data-urgency="critical"], .power-rail-dual[data-orphan="true"] .power-rail-seg { background: var(--critical); }
+.segmented-tabs { display: flex; flex-wrap: wrap; gap: 4px; width: fit-content; padding: 4px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-sidebar); }
+.segmented-tab { border: 1px solid transparent; background: transparent; color: var(--text-secondary); }
+.segmented-tab[aria-pressed="true"] { background: var(--bg-surface-3); color: var(--slot-accent, var(--text-primary)); border-color: var(--border-default); }
+.pill-driver { color: var(--slot-accent); }
+.slider-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(65px, 92px); align-items: center; gap: 6px 12px; }
+.slider-pair > label { grid-column: 1 / -1; }
+.slider-pair input[type="range"] { width: 100%; accent-color: var(--accent-text); }
+.slider-pair input[type="number"] { width: 100%; }
+.slot-popover { position: absolute; z-index: 12; top: calc(100% + 8px); right: 0; width: min(290px, 88vw); max-height: min(65dvh, calc(100dvh - 120px)); overflow: auto; padding: 14px; box-shadow: var(--shadow); }
+@media (max-width: 768px) { .slot-popover { right: auto; left: 0; width: min(290px, 100%); } }
+[data-slot="text"] progress::-webkit-progress-value { background: var(--accent-text); }
+[data-slot="text"] progress::-moz-progress-bar { background: var(--accent-text); }

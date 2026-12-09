@@ -12,7 +12,7 @@ button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .48; }
 button, input, textarea, select { min-width: 0; }
 img, video { max-width: 100%; display: block; }
-svg { width: 18px; height: 18px; flex: none; vertical-align: middle; }
+svg { width: 18px; height: 18px; flex: none; vertical-align: middle; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 :focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; }
 ::selection { color: var(--text-primary); background: #345066; }
 .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums lining-nums; }

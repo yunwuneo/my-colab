@@ -419,7 +419,7 @@ class ProxyService:
         if self.manager.state in RUNNING and self.manager.tunnel.state == TunnelState.CONNECTED:
             port = self.manager.tunnel.service_port
             driver = DRIVERS.get(self.manager.session["driver"]) if self.manager.session else None
-            if port and driver and driver.proxy_enabled:
+            if port and driver and driver.proxy_enabled is True:
                 return port
         return None
 

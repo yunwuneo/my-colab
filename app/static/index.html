@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <meta name="color-scheme" content="dark">
   <title>my-colab · 暗房控制台</title>
   <link rel="icon" href="/_colab/favicon.ico">
@@ -11,12 +11,16 @@
   <link rel="stylesheet" href="/_colab/css/layout.css">
   <link rel="stylesheet" href="/_colab/css/components.css">
   <link rel="stylesheet" href="/_colab/css/views.css">
+  <link rel="stylesheet" href="/_colab/css/chat.css">
   <script type="module" src="/_colab/js/main.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">跳到主内容</a>
   <div class="sticky-shell">
-    <div id="power-rail" class="power-rail" aria-hidden="true"></div>
+    <div id="power-rail" class="power-rail power-rail-dual" data-orphan="false" aria-hidden="true">
+      <span class="power-rail-seg" data-slot="image" data-state="IDLE"></span>
+      <span class="power-rail-seg" data-slot="text" data-state="IDLE"></span>
+    </div>
     <div id="orphans" hidden></div>
     <header class="topbar">
       <div class="shell topbar-inner">
@@ -30,6 +34,7 @@
     <nav class="subnav" aria-label="主导航">
       <div class="shell subnav-inner">
         <a href="#dashboard"><svg aria-hidden="true"><use href="/_colab/assets/icons.svg#dashboard"></use></svg> 控制台</a>
+        <a href="#chat"><svg aria-hidden="true"><use href="/_colab/assets/icons.svg#chat"></use></svg> 对话<span class="nav-live-dot" data-slot="text" hidden aria-hidden="true"></span></a>
         <a href="#gallery"><svg aria-hidden="true"><use href="/_colab/assets/icons.svg#image"></use></svg> 画廊</a>
         <a href="#presets"><svg aria-hidden="true"><use href="/_colab/assets/icons.svg#layers"></use></svg> 预设</a>
         <a href="#system"><svg aria-hidden="true"><use href="/_colab/assets/icons.svg#settings"></use></svg> 系统</a>

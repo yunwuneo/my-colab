@@ -18,6 +18,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
 
 DEFAULT_PHASE_FILE = Path("/tmp/my_colab_phase")
@@ -133,6 +134,23 @@ def _probe_comfyui_queue(url: str) -> tuple[bool, str | None]:
     return False, None
 
 
+def _probe_llama_slots(url: str) -> tuple[bool, str | None]:
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        limit = 1024**2
+        with opener.open(url, timeout=2.0) as response:
+            raw = response.read(limit)
+        if len(raw) < limit:
+            data = json.loads(raw)
+            if isinstance(data, list):
+                busy = sum(isinstance(item, dict) and item.get("is_processing") is True for item in data)
+                if busy:
+                    return True, f"llama_slots(busy={busy},total={len(data)})"
+    except (OSError, ValueError, HTTPException, RecursionError):
+        pass
+    return False, None
+
+
 def _read_phase(phase_file: Path) -> str:
     try:
         return phase_file.read_text(encoding="utf-8").strip().upper() or "READY"
@@ -237,6 +255,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--idle-seconds", type=int, default=900)
     parser.add_argument("--max-lifetime-seconds", type=int, default=10800)
+    parser.add_argument("--llama-slots-url", default="")
     parser.add_argument("--paused-phase-max-seconds", type=int, default=0)
     parser.add_argument("--poll-interval", type=float, default=5.0)
     parser.add_argument("--gpu-util-threshold", type=float, default=5.0)
@@ -344,10 +363,11 @@ def main() -> int:
         if net_kbps >= args.net_kbps_threshold:
             reasons.append(f"net={net_kbps:.1f}KB/s")
 
-        if args.comfyui_queue_url:
-            busy, reason = _probe_comfyui_queue(args.comfyui_queue_url)
-            if busy and reason:
-                reasons.append(reason)
+        for url, probe in ((args.comfyui_queue_url, _probe_comfyui_queue), (args.llama_slots_url, _probe_llama_slots)):
+            if url:
+                busy, reason = probe(url)
+                if busy and reason:
+                    reasons.append(reason)
 
         if reasons:
             last_active_at = now

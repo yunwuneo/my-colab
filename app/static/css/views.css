@@ -140,3 +140,107 @@
   .form-grid { grid-template-columns: 1fr; }
   .gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.dl-trigger { min-height: 43px; }
+.dl-trigger[data-active="true"] { border-color: var(--downloading); }
+.dl-btn-badge {
+  display: inline-grid; place-items: center; min-width: 1.5rem; min-height: 1.5rem; padding-inline: .25rem;
+  border-radius: .75rem; background: var(--downloading); color: var(--bg-void); font-size: .75rem;
+}
+.dl-drawer { width: min(100%, 580px); }
+.dl-drawer .dialog-body { gap: 16px; }
+.dl-drawer .dialog-head { flex-wrap: wrap; }
+.dl-drawer .dialog-head > button { margin-inline-start: auto; }
+.dl-disk { color: var(--ready); margin-inline-start: auto; }
+.dl-disk:not([hidden]) + button { margin-inline-start: 0; }
+.dl-form { display: grid; gap: 10px; }
+.dl-form .field { min-width: 0; }
+.dl-source { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.dl-inferred { color: var(--starting); }
+.dl-notice, .dl-done-hint {
+  padding: 9px 11px; border-radius: var(--radius-sm); border: 1px solid var(--border-default);
+  background: var(--bg-surface-2); color: var(--text-secondary); overflow-wrap: anywhere;
+}
+.dl-notice { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+.dl-notice p { flex: 1 1 15rem; }
+.dl-path {
+  display: block; padding: 8px 10px; background: var(--bg-void); border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm); color: var(--text-secondary); overflow-wrap: anywhere;
+}
+.dl-advanced { border: 1px solid var(--border-default); border-radius: var(--radius-sm); padding: 9px 11px; }
+.dl-advanced summary { cursor: pointer; font-weight: 650; }
+.dl-advanced-fields { display: grid; gap: 10px; margin-block-start: 10px; }
+.dl-help { font-size: .875rem; }
+.dl-queue-section { display: grid; gap: 10px; padding-block-start: 13px; border-top: 1px solid var(--border-default); }
+.dl-empty { padding-block: 8px; }
+.dl-done-hint { border-color: #416957; background: #12251e; color: #8fdfbb; }
+.dl-done-hint kbd { border: 1px solid #689280; border-radius: 4px; padding-inline: .35em; }
+.dl-bento-card { display: grid; gap: 10px; }
+.dl-queue { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
+.dl-row {
+  display: grid; gap: 7px; min-width: 0; padding: 10px 12px; border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm); background: var(--bg-surface-2); --dl-color: var(--text-secondary);
+}
+.dl-row-head { display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: 6px 10px; }
+.dl-row-name { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+.dl-row-meta, .dl-row-error { font-size: .8125rem; }
+.dl-row-error { color: var(--error); overflow-wrap: anywhere; }
+.dl-row[data-state="downloading"] { --dl-color: var(--downloading); }
+.dl-row[data-state="verifying"] { --dl-color: var(--starting); }
+.dl-row[data-state="cancelling"] { --dl-color: var(--stopping); }
+.dl-row[data-state="done"] { --dl-color: var(--ready); }
+.dl-row[data-state="error"] { --dl-color: var(--error); }
+.dl-state { color: var(--dl-color); }
+.dl-progress { accent-color: var(--dl-color); }
+.dl-progress::-webkit-progress-value { background: var(--dl-color); }
+.dl-progress::-moz-progress-bar { background: var(--dl-color); }
+.dl-progress:indeterminate {
+  background: linear-gradient(90deg, var(--bg-surface-3) 35%, var(--dl-color) 50%, var(--bg-surface-3) 65%) 100% 0 / 260% 100%;
+  animation: dl-progress-scan 1.8s linear infinite;
+}
+.dl-progress:indeterminate::-webkit-progress-bar { background: transparent; }
+.dl-progress:indeterminate::-moz-progress-bar { background: transparent; }
+@keyframes dl-progress-scan { to { background-position: 0% 0; } }
+.dl-row-actions:empty { display: none; }
+.dl-row-actions [data-armed="true"] { color: var(--error); border-color: var(--error); }
+@media (pointer: coarse), (max-width: 768px) {
+  .dl-trigger { min-height: 44px; }
+  .dl-advanced summary { min-height: 44px; display: flex; align-items: center; }
+}
+@media (max-width: 768px) {
+  .dl-drawer .dialog-body { padding: 16px; }
+}
+@media (max-width: 620px) {
+  .dl-drawer { width: 100%; border-radius: 0; }
+  .dl-row-head { row-gap: 4px; }
+}
+@media (max-width: 420px) {
+  .dl-disk { order: 3; margin-inline-start: 0; }
+  .dl-drawer .dialog-body { padding: 12px; }
+  .dl-form .dialog-actions > button { flex: 1 1 auto; }
+  .dl-row { padding-inline: 9px; }
+}
+.slot-deck { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
+.slot-card { min-width: 0; display: grid; padding: 10px; gap: 7px; }
+.slot-card[data-selected="true"] { border-color: var(--slot-accent); }
+.slot-card .slot-tab { display: flex; text-align: left; justify-content: space-between; flex-wrap: wrap; }
+.slot-tab-label { display: flex; align-items: center; gap: 7px; }
+.slot-tab-label svg { color: var(--slot-accent); }
+.slot-card .actions { padding-inline: 2px; }
+.slot-stage { min-width: 0; }
+.slot-stage .view-heading h2 { font-size: clamp(22px, 2.8vw, 28px); letter-spacing: -.03em; line-height: 1.2; }
+.slot-stage-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.slot-stage-bar strong { color: var(--slot-accent); }
+.runtime-hero { background: linear-gradient(130deg, var(--bg-surface-1), var(--hero-image-end)); border-color: var(--hero-image-border); }
+.runtime-hero[data-slot="text"] { background: linear-gradient(130deg, var(--bg-surface-1), var(--hero-text-end)); border-color: var(--hero-text-border); }
+.recent-chats { display: grid; gap: 6px; }
+.recent-chats a { display: grid; padding: 8px; border-radius: var(--radius-sm); min-width: 0; }
+.recent-chats a:hover { background: var(--bg-surface-2); }
+.recent-chats a > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preset-filters { margin-bottom: 13px; }
+.driver-switch label, .ctx-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+@media (max-width: 560px) {
+  .slot-deck { gap: 7px; }
+  .slot-card { padding: 6px; }
+  .slot-card .slot-tab { padding-inline: 6px; }
+}

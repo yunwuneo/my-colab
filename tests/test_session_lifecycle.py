@@ -11,9 +11,12 @@ from uuid import uuid4
 
 import pytest
 import requests
-from colab_cli.client import Accelerator, AssignmentVariant, ListedAssignment, Shape
+from colab_cli.client import (
+    Accelerator, Assignment, AssignmentVariant, GetAssignmentResponse, ListedAssignment, Shape, Variant,
+)
 from colab_cli.state import SessionState
 
+from app.core.logging import redact
 from app.models.schemas import AuthState, LifecycleState
 from app.services import colab_adapter as adapter_module
 from app.services import _assign_worker, session_manager
@@ -32,6 +35,13 @@ def assignment(endpoint="offline-assignment", gpu="T4"):
         machineShape=Shape.STANDARD,
         runtimeProxyInfo={"token": "synthetic-proxy-token", "url": "https://example.invalid/",
                           "tokenExpiresInSeconds": 600},
+    )
+
+
+def owned_assignment(endpoint="offline-assignment", token="synthetic-proxy-token"):
+    return Assignment(
+        endpoint=endpoint,
+        runtimeProxyInfo={"token": token, "url": "https://example.invalid/", "tokenExpiresInSeconds": 600},
     )
 
 
@@ -87,6 +97,7 @@ async def test_five_simultaneous_starts_are_single_flight(logged_in, manager, mo
         await asyncio.Future()
 
     monkeypatch.setattr(manager.adapter, "list_assignments", AsyncMock(return_value=[]))
+    monkeypatch.setattr(manager.adapter, "lookup_assignment", AsyncMock(return_value=None))
     assign = AsyncMock(side_effect=wait_for_cancel)
     monkeypatch.setattr(manager.adapter, "assign", assign)
     responses = await asyncio.gather(*(logged_in.post(START, json={"preset_id": "pure-comfyui"}) for _ in range(5)))
@@ -128,6 +139,7 @@ async def test_high_ram_support_at_both_assignment_boundaries(gpu, expected, log
 async def test_gpu_fallback_retries_only_transient_errors(status, expected_gpus, expected_sleep, logged_in,
                                                           manager, use_fake_worker, monkeypatch, no_wait):
     monkeypatch.setattr(manager.adapter, "list_assignments", AsyncMock(return_value=[]))
+    monkeypatch.setattr(manager.adapter, "lookup_assignment", AsyncMock(return_value=None))
     failures = [ColabError("synthetic_assignment_error", status)] * (len(expected_gpus) - 1)
     assign = AsyncMock(side_effect=[*failures, session_state()])
     monkeypatch.setattr(manager.adapter, "assign", assign)
@@ -167,8 +179,18 @@ async def test_read_timeout_recovers_new_runtime_without_second_assign(logged_in
     existing, new = assignment("preexisting"), assignment()
     monkeypatch.setattr(manager.adapter, "list_assignments",
                         AsyncMock(side_effect=[[existing], *([[existing, new]] * 4)]))
-    assign = AsyncMock(side_effect=classify(requests.exceptions.ReadTimeout()))
+    seen_nbh = []
+
+    async def timed_out_assign(name, gpu, high_mem, notebook_hash):
+        seen_nbh.append(notebook_hash)
+        raise classify(requests.exceptions.ReadTimeout())
+
+    async def lookup(gpu, high_mem, notebook_hash):
+        return owned_assignment(new.endpoint) if seen_nbh and notebook_hash == seen_nbh[0] else None
+
+    assign = AsyncMock(side_effect=timed_out_assign)
     monkeypatch.setattr(manager.adapter, "assign", assign)
+    monkeypatch.setattr(manager.adapter, "lookup_assignment", lookup)
     assert (await logged_in.post(START, json={"preset_id": "pure-comfyui", "gpu": "T4"})).status_code == 202
     await manager.operation
     assign.assert_awaited_once()
@@ -188,15 +210,24 @@ async def test_fallback_reconciles_late_assignments(logged_in, manager, use_fake
     unassign = AsyncMock(side_effect=None if cleanup_succeeds else ColabError("unassign_failed", 503))
     monkeypatch.setattr(manager.adapter, "unassign", unassign)
     calls = []
+    a100_nbh = None
 
     async def assign(name, gpu, high_mem, notebook):
+        nonlocal a100_nbh
         assert manager.repo.get("assign_baseline") == [old.endpoint]
         calls.append(gpu)
         if gpu == "A100":
+            a100_nbh = notebook
             raise ColabError("colab_read_timeout", 504)
         return session_state(selected.endpoint)
 
+    async def lookup(gpu, high_mem, notebook):
+        if gpu == "A100" and notebook == a100_nbh and list_assignments.await_count >= 6:
+            return owned_assignment(ghost.endpoint)
+        return None
+
     monkeypatch.setattr(manager.adapter, "assign", assign)
+    monkeypatch.setattr(manager.adapter, "lookup_assignment", lookup)
     assert (await logged_in.post(START, json={"preset_id": "pure-comfyui",
                                             "gpu_candidates": ["A100", "L4"]})).status_code == 202
     await manager.operation
@@ -268,11 +299,22 @@ async def test_cancel_terminates_assignment_worker_and_reconciles_ghosts(logged_
     unassign = AsyncMock()
     monkeypatch.setattr(manager.adapter, "unassign", unassign)
     started = asyncio.Event()
+    captured_nbh = None
 
     async def communicate(payload):
-        assert json.loads(payload)["gpu"] == "T4"
+        nonlocal captured_nbh
+        data = json.loads(payload)
+        assert data["gpu"] == "T4"
+        captured_nbh = data["notebook_hash"]
         started.set()
         await asyncio.Future()
+
+    async def lookup(gpu, high_mem, notebook_hash):
+        if str(notebook_hash) == captured_nbh and not unassign.await_count:
+            return owned_assignment(ghost.endpoint)
+        return None
+
+    monkeypatch.setattr(manager.adapter, "lookup_assignment", lookup)
 
     process = SimpleNamespace(pid=81234, returncode=None, communicate=communicate, wait=AsyncMock(return_value=-15))
 
@@ -372,3 +414,139 @@ async def test_orphan_probe_adopt_and_destroy(logged_in, manager, use_fake_worke
     assert (await logged_in.post(f"{base}/external/destroy")).status_code == 200
     assert unassign.await_args_list == [call("external")]
     assert not manager.orphans
+
+
+async def test_lookup_assignment_checks_notebook_hash_and_redacts_token(manager, monkeypatch):
+    nbh = uuid4()
+    secret_token = "synthetic-lookup-secret-token"
+    mock_client = SimpleNamespace(_get_assignment=Mock(side_effect=[
+        GetAssignmentResponse(acc="L4", nbh="encoded", token="xsrf", variant=Variant.GPU),
+        owned_assignment("owned-ep", token=secret_token),
+    ]))
+
+    async def fake_call(operation, *args):
+        return operation(mock_client, *args)
+
+    monkeypatch.setattr(manager.adapter, "_call", fake_call)
+    assert await manager.adapter.lookup_assignment("L4", True, nbh) is None
+    found = await manager.adapter.lookup_assignment("L4", True, nbh)
+    assert found is not None and found.endpoint == "owned-ep"
+    assert mock_client._get_assignment.call_args_list == [
+        call(nbh, variant=Variant.GPU, accelerator=Accelerator.L4, shape=Shape.STANDARD),
+        call(nbh, variant=Variant.GPU, accelerator=Accelerator.L4, shape=Shape.STANDARD),
+    ]
+    assert secret_token not in redact(f"token={secret_token}")
+
+
+async def test_read_timeout_does_not_adopt_or_unassign_external_web_runtime(
+        logged_in, manager, monkeypatch, no_wait):
+    preexisting = assignment("preexisting")
+    external_web = assignment("external-web-t4", "T4")
+    monkeypatch.setattr(manager.adapter, "list_assignments",
+                        AsyncMock(side_effect=[[preexisting], *([[preexisting, external_web]] * 5)]))
+    monkeypatch.setattr(manager.adapter, "lookup_assignment", AsyncMock(return_value=None))
+    assign = AsyncMock(side_effect=classify(requests.exceptions.ReadTimeout()))
+    unassign = AsyncMock()
+    monkeypatch.setattr(manager.adapter, "assign", assign)
+    monkeypatch.setattr(manager.adapter, "unassign", unassign)
+
+    assert (await logged_in.post(START, json={"preset_id": "pure-comfyui", "gpu": "T4"})).status_code == 202
+    await manager.operation
+
+    assign.assert_awaited_once()
+    unassign.assert_not_awaited()
+    assert manager.active_endpoint is None
+    assert manager.state == LifecycleState.ERROR
+    assert manager.error == "ambiguous_assignment"
+    assert manager.snapshot()["billing_warning"] is True
+    assert manager.repo.get("assign_baseline") == [preexisting.endpoint]
+    orphans = {item["endpoint"]: item["classification"] for item in manager.orphans}
+    assert orphans[external_web.endpoint] == "external_unknown"
+
+
+async def test_read_timeout_adopts_only_owned_runtime_when_external_also_appears(
+        logged_in, manager, use_fake_worker, monkeypatch, no_wait):
+    preexisting = assignment("preexisting")
+    external_web = assignment("external-web-t4", "T4")
+    owned = assignment("owned-new-t4", "T4")
+    captured = []
+
+    async def timed_out_assign(name, gpu, high_mem, notebook_hash):
+        captured.append(notebook_hash)
+        raise classify(requests.exceptions.ReadTimeout())
+
+    async def lookup(gpu, high_mem, notebook_hash):
+        return owned_assignment(owned.endpoint) if captured and notebook_hash == captured[0] else None
+
+    unassign = AsyncMock()
+    monkeypatch.setattr(manager.adapter, "list_assignments",
+                        AsyncMock(side_effect=[[preexisting], *([[preexisting, external_web, owned]] * 4)]))
+    monkeypatch.setattr(manager.adapter, "assign", timed_out_assign)
+    monkeypatch.setattr(manager.adapter, "lookup_assignment", lookup)
+    monkeypatch.setattr(manager.adapter, "unassign", unassign)
+
+    assert (await logged_in.post(START, json={"preset_id": "pure-comfyui", "gpu": "T4"})).status_code == 202
+    await manager.operation
+
+    assert manager.state == LifecycleState.READY
+    assert manager.active_endpoint == owned.endpoint
+    unassign.assert_not_awaited()
+    assert manager.snapshot()["billing_warning"] is True
+    assert manager.repo.get("assign_baseline") == [preexisting.endpoint]
+    assert any(item["endpoint"] == external_web.endpoint and item["classification"] == "external_unknown"
+               for item in manager.orphans)
+
+
+@pytest.mark.parametrize("with_owned_ghost", [False, True])
+async def test_cancel_preserves_external_web_runtime_and_only_unassigns_owned_ghost(
+        logged_in, manager, monkeypatch, no_wait, with_owned_ghost):
+    preexisting = assignment("preexisting")
+    external_web = assignment("external-web-runtime", "T4")
+    owned_ghost = assignment("owned-ghost-runtime", "T4")
+    started = asyncio.Event()
+    captured_nbh = None
+    unassign = AsyncMock()
+
+    async def slow_assign(name, gpu, high_mem, notebook_hash):
+        nonlocal captured_nbh
+        captured_nbh = notebook_hash
+        started.set()
+        await asyncio.Future()
+
+    def current_listing():
+        items = [preexisting, external_web]
+        if with_owned_ghost and not unassign.await_count:
+            items.append(owned_ghost)
+        return items
+
+    calls = 0
+
+    async def list_assignments():
+        nonlocal calls
+        calls += 1
+        return [preexisting] if calls == 1 else current_listing()
+
+    async def lookup(gpu, high_mem, notebook_hash):
+        if with_owned_ghost and notebook_hash == captured_nbh and not unassign.await_count:
+            return owned_assignment(owned_ghost.endpoint)
+        return None
+
+    monkeypatch.setattr(manager.adapter, "assign", slow_assign)
+    monkeypatch.setattr(manager.adapter, "list_assignments", list_assignments)
+    monkeypatch.setattr(manager.adapter, "lookup_assignment", lookup)
+    monkeypatch.setattr(manager.adapter, "unassign", unassign)
+
+    assert (await logged_in.post(START, json={"preset_id": "pure-comfyui", "gpu": "T4"})).status_code == 202
+    await asyncio.wait_for(started.wait(), 2)
+    assert (await logged_in.post(f"{API}/session/cancel")).status_code == 202
+    await manager.operation
+
+    if with_owned_ghost:
+        assert unassign.await_args_list == [call(owned_ghost.endpoint)]
+    else:
+        unassign.assert_not_awaited()
+    assert manager.snapshot()["billing_warning"] is True
+    assert manager.repo.get("assign_baseline") == [preexisting.endpoint]
+    assert {item["endpoint"]: item["classification"] for item in manager.orphans} == {
+        external_web.endpoint: "external_unknown",
+    }

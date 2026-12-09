@@ -5,9 +5,10 @@ from uuid import UUID
 
 from pydantic import Field
 
-from .presets import GPU, ID, SessionName, StrictModel
+from .presets import GPU, ID, LlamaSampling, SessionName, StrictModel
 
-LogStream = Literal["bootstrap", "comfyui", "watchdog", "control"]
+SlotName = Literal["image", "text"]
+LogStream = Literal["bootstrap", "comfyui", "llama", "watchdog", "control"]
 
 
 class LifecycleState(StrEnum):
@@ -47,25 +48,38 @@ class StartOverrides(StrictModel):
     high_mem: bool | None = None
     idle_seconds: int | None = Field(default=None, ge=1, le=86400)
     ttl_seconds: int | None = Field(default=None, ge=1, le=86400)
+    ctx_size: int | None = Field(default=None, ge=512, le=131072)
 
 
 class StartRequest(StartOverrides):
+    slot: SlotName | None = None
     preset_id: ID
     name: SessionName | None = None
     overrides: StartOverrides | None = None
 
 
 class StopRequest(StrictModel):
+    slot: SlotName | None = None
     force: bool = False
     flush_outputs: bool = True
 
 
 class KeepaliveRequest(StrictModel):
+    slot: SlotName | None = None
     extend_seconds: int = Field(default=0, ge=0, le=86400)
 
 
 class ReconnectRequest(StrictModel):
+    slot: SlotName | None = None
     force: bool = False
+
+
+class ModelDownloadCreate(StrictModel):
+    url: str = Field(min_length=1, max_length=4096, repr=False)
+    path: str = Field(min_length=3, max_length=512)
+    overwrite: bool = False
+    sha256: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
+    size_bytes: int | None = Field(default=None, gt=0, le=2**50)
 
 
 class OAuthFinish(StrictModel):
@@ -78,3 +92,36 @@ class BatchDelete(StrictModel):
 
     def artifact_ids(self):
         return list(dict.fromkeys(str(UUID(item)) for item in self.ids))
+
+
+class ChatConversationSettings(StrictModel):
+    preset_id: ID | None = None
+    system_prompt: str | None = Field(default=None, max_length=32768)
+    sampling: LlamaSampling | None = None
+    enable_thinking: bool | None = None
+
+
+class ChatConversationCreate(ChatConversationSettings):
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+
+
+class ChatConversationUpdate(ChatConversationCreate):
+    title_locked: bool | None = None
+    pinned: bool | None = None
+    archived: bool | None = None
+
+
+class ChatGenerationSettings(ChatConversationSettings):
+    system_prompt_override: str | None = Field(default=None, max_length=32768)
+
+
+class ChatGenerateRequest(ChatGenerationSettings):
+    content: str = Field(min_length=1, max_length=200_000)
+
+
+class ChatEditRequest(ChatGenerateRequest):
+    pass
+
+
+class ChatRegenerateRequest(ChatGenerationSettings):
+    pass

@@ -1,6 +1,6 @@
-import { api, post } from '../api.js';
+import { adoptOrphan, api, post } from '../api.js';
 import { confirmAction } from '../utils/a11y.js';
-import { button, el, hasBillingWarning, icon } from '../utils/format.js';
+import { button, el, hasBillingWarning, icon, uncleanedEndpoints } from '../utils/format.js';
 import { toast, withButton } from './toast.js';
 
 export function orphanBanner(root, refreshStatus) {
@@ -8,7 +8,8 @@ export function orphanBanner(root, refreshStatus) {
   return status => {
     const orphans = status?.orphans ?? [];
     const warning = hasBillingWarning(status);
-    const endpoint = status?.uncleaned_endpoint || status?.session?.endpoint;
+    const endpoints = uncleanedEndpoints(status);
+    const endpoint = endpoints.join(' / ');
     const next = JSON.stringify([orphans, warning, endpoint]);
     if (signature === next) return;
     signature = next;
@@ -22,7 +23,7 @@ export function orphanBanner(root, refreshStatus) {
       el('span', {}, '实例可能仍在消耗 CU，启动已锁定。'));
     banner.append(el('div', { class: 'shell orphan-inner' }, active, list));
     root.append(banner);
-    if (!orphans.length || status?.uncleaned_endpoint) list.append(el('div', { class: 'orphan-row' },
+    if (!orphans.length || endpoints.length) list.append(el('div', { class: 'orphan-row' },
       endpoint && el('span', {}, '待确认 endpoint ', el('span', { class: 'num' }, endpoint)),
       button('重新扫描', event => withButton(event, async () => {
         await api('/orphans?refresh=1');
@@ -39,7 +40,7 @@ export function orphanBanner(root, refreshStatus) {
           message: el('p', {}, managed ? '将此运行时接入控制台。' : '读取实例元数据以核对归属。', ' Endpoint ',
             el('code', { class: 'num' }, instance.endpoint)),
           action: async () => {
-            const result = await post(path + (managed ? '/adopt' : '/probe'));
+            const result = managed ? await adoptOrphan(instance.endpoint, instance.slot) : await post(path + '/probe');
             if (managed) toast('接管请求已提交。');
             else toast(result.classification === 'recoverable_managed' ? '已识别为可接管实例。' : '此实例的归属仍未知。');
             await refreshStatus();
